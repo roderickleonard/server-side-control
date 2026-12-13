@@ -8,6 +8,18 @@ var ErrHelperActionNotAllowed = errors.New("helper action not allowed")
 
 var allowedHelperActions = map[string]struct{}{
 	"user.create":                   {},
+	"jobs.start":                    {},
+	"jobs.status":                   {},
+	"jobs.list":                     {},
+	"jobs.cancel":                   {},
+	"system.updates_status":         {},
+	"system.refresh_package_lists":  {},
+	"system.reboot":                 {},
+	"system.pm2_startup":            {},
+	"migration.key":                 {},
+	"migration.inventory":           {},
+	"migration.preflight":           {},
+	"migration.dns":                 {},
 	"user.list":                     {},
 	"user.delete":                   {},
 	"user.set_password":             {},

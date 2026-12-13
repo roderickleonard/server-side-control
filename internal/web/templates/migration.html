@@ -1,0 +1,115 @@
+{{define "content"}}
+<div class="migr" data-migration data-inventory-endpoint="/migration/inventory" data-action-endpoint="/migration/action" data-admin="{{if .IsPanelAdmin}}1{{end}}"{{if .ActiveJob}} data-active-job="{{.ActiveJob.ID}}"{{end}}>
+
+<div class="page-head">
+    <div>
+        <h2>Server migration</h2>
+        <p class="page-head-sub">Move every site, database and setting to a new server. This server is only read; going back is a DNS change.</p>
+    </div>
+</div>
+
+{{if not .IsPanelAdmin}}
+<div class="alert">Only the panel admin account can move the server.</div>
+{{else}}
+{{if .RequestError}}<div class="alert">{{.RequestError}}</div>{{end}}
+
+<section class="panel list-panel" data-g-job-panel{{if not .ActiveJob}} hidden{{end}}>
+    <div class="list-toolbar">
+        <h3 class="list-title"><i class="bi bi-terminal"></i> <span data-job-title>{{if .ActiveJob}}{{.ActiveJob.Title}}{{else}}Migration{{end}}</span> <small data-job-step></small></h3>
+        <div class="migr-job-actions">
+            <button type="button" class="btn-cta btn-sm" data-job-cancel hidden><i class="bi bi-stop-fill"></i> Stop</button>
+            <span class="job-state" data-job-state></span>
+        </div>
+    </div>
+    <pre class="job-log" data-job-log aria-live="polite"></pre>
+</section>
+
+<section class="migr-steps">
+    <article class="panel migr-step">
+        <header class="migr-step-head"><span class="migr-num">1</span><h3>What moves</h3></header>
+        <div class="migr-step-body" data-g="inventory">
+            <p class="muted">Reading this server…</p>
+        </div>
+    </article>
+
+    <article class="panel migr-step">
+        <header class="migr-step-head"><span class="migr-num">2</span><h3>New server requirements</h3></header>
+        <div class="migr-step-body">
+            <ul class="migr-req" data-g="requirements"><li class="muted">…</li></ul>
+            <p class="muted maint-copy">Add the panel's key to the new server, as root or as a user with password-less sudo:</p>
+            <div class="migr-key">
+                <pre class="mono" data-g="key-command">…</pre>
+                <button type="button" class="btn-cta btn-sm" data-g-copy="key-command"><i class="bi bi-clipboard"></i> Copy</button>
+            </div>
+            <form class="stack-form compact-form migr-connect" data-g-connect data-no-ajax>
+                <div class="form-grid migr-connect-grid">
+                    <label><span>New server IP or host</span><input type="text" name="host" required placeholder="203.0.113.10" autocomplete="off" spellcheck="false"></label>
+                    <label><span>SSH port</span><input type="number" name="port" value="22" min="1" max="65535"></label>
+                    <label><span>SSH user</span><input type="text" name="user" value="root" autocomplete="off" spellcheck="false"></label>
+                </div>
+                <div class="form-actions"><button type="submit" class="btn-cta is-primary"><i class="bi bi-plug"></i> Check new server</button></div>
+            </form>
+        </div>
+    </article>
+
+    <article class="panel migr-step" data-g="result-panel" hidden>
+        <header class="migr-step-head"><span class="migr-num">3</span><h3>Check result</h3><span class="migr-target muted" data-g="target-name"></span></header>
+        <div class="migr-step-body">
+            <ul class="migr-checks" data-g="checks"></ul>
+            <div class="migr-dns">
+                <h4>DNS</h4>
+                <p class="muted maint-copy" data-g="dns-note"></p>
+                <table class="dense-table" data-g="dns-table" hidden>
+                    <thead><tr><th>Record</th><th>Now</th><th>After</th><th class="num">TTL</th></tr></thead>
+                    <tbody data-g="dns"></tbody>
+                </table>
+                <ul class="maint-warnings" data-g="dns-manual"></ul>
+            </div>
+            <form class="stack-form compact-form migr-start" data-g-start data-no-ajax>
+                <div class="form-grid two-up">
+                    <label><span>New server's public IPv4</span><input type="text" name="new_ip" required autocomplete="off" spellcheck="false"></label>
+                    <div class="migr-options">
+                        <label class="checkbox-row compact"><input type="checkbox" name="switch_dns" value="1" checked><span>Switch Route 53 records after every site answers on the new server</span></label>
+                        <label class="checkbox-row compact"><input type="checkbox" name="confirm" value="1" required><span>Start now. It runs in the background and can take hours for large homes.</span></label>
+                    </div>
+                </div>
+                <div class="form-actions"><button type="submit" class="btn-cta is-primary" data-g="start-button" disabled><i class="bi bi-truck"></i> Start migration</button></div>
+            </form>
+        </div>
+    </article>
+</section>
+
+<section class="panel list-panel">
+    <div class="list-toolbar">
+        <h3 class="list-title"><i class="bi bi-clock-history"></i> Migrations</h3>
+    </div>
+    {{if .Jobs}}
+    <table class="dense-table">
+        <thead><tr><th>Migration</th><th>Started</th><th>By</th><th>Result</th><th class="actions-col"></th></tr></thead>
+        <tbody>
+            {{range .Jobs}}
+            <tr>
+                <td><span class="row-title">{{.Title}}</span><span class="row-sub mono">{{.ID}}</span></td>
+                <td class="muted-cell" data-unix="{{.CreatedAt}}">–</td>
+                <td class="muted-cell">{{if .StartedBy}}{{.StartedBy}}{{else}}–{{end}}</td>
+                <td><span class="pm2-status {{if eq .State "succeeded"}}is-ok{{else if or (eq .State "failed") (eq .State "cancelled")}}is-bad{{else}}is-idle{{end}}">{{.State}}</span>{{if .Error}}<span class="row-sub">{{.Error}}</span>{{end}}</td>
+                <td class="actions-col migr-row-actions">
+                    <button type="button" class="icon-btn" data-job-open="{{.ID}}" data-job-name="{{.Title}}" title="Show output"><i class="bi bi-terminal"></i></button>
+                    {{if .Finished}}
+                    <button type="button" class="btn-cta btn-sm" data-g-dns="{{.ID}}" title="Point the Route 53 records to the new server">Switch DNS</button>
+                    <button type="button" class="btn-cta btn-sm" data-g-dns="{{.ID}}" data-g-rollback title="Point the Route 53 records back to this server">Roll back DNS</button>
+                    {{end}}
+                </td>
+            </tr>
+            {{end}}
+        </tbody>
+    </table>
+    {{else}}
+    <p class="list-empty">No migrations yet.</p>
+    {{end}}
+</section>
+{{end}}
+</div>
+<script src="/static/jobs.js?v={{.AssetVersion}}"></script>
+<script src="/static/migration.js?v={{.AssetVersion}}"></script>
+{{end}}

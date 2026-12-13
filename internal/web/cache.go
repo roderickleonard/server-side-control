@@ -86,6 +86,16 @@ func (c *readCache) invalidate() {
 	c.mu.Unlock()
 }
 
+// delete drops one key.
+func (c *readCache) delete(key string) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	delete(c.entries, key)
+	c.mu.Unlock()
+}
+
 func cachedValue[T any](c *readCache, key string, ttl time.Duration, load func() (T, error)) (T, error) {
 	value, err := c.get(key, ttl, func() (any, error) { return load() })
 	typed, _ := value.(T)

@@ -32,6 +32,9 @@ func main() {
 		handlePTYMode(os.Args[2:])
 		return
 	}
+	if len(os.Args) > 2 && os.Args[1] == "run-job" {
+		os.Exit(handleRunJob(os.Args[2]))
+	}
 	if len(os.Args) > 1 && (os.Args[1] == "stream-runtime" || os.Args[1] == "stream-action") {
 		handleStreamMode()
 		return
@@ -609,6 +612,10 @@ func handleStreamMode() {
 
 func handle(cfg config.Config, request system.HelperRequest) {
 	switch request.Action {
+	case "jobs.start", "jobs.status", "jobs.list", "jobs.cancel",
+		"system.updates_status", "system.refresh_package_lists", "system.reboot", "system.pm2_startup",
+		"migration.key", "migration.inventory", "migration.preflight", "migration.dns":
+		handleMaintenanceAction(cfg, request)
 	case "user.create":
 		var input struct {
 			Username   string `json:"username"`

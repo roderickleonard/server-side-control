@@ -51,8 +51,11 @@ type App struct {
 	router             *http.ServeMux
 	staticFS           http.Handler
 	cache              *readCache
-	templates          sync.Map
-	assetVersion       string
+	// slowCache holds expensive reads (system update status) that ordinary
+	// form posts must not throw away; its users clear their own keys.
+	slowCache    *readCache
+	templates    sync.Map
+	assetVersion string
 }
 
 type NavItem struct {
@@ -97,6 +100,9 @@ type TemplateData struct {
 	DatabaseStatus                    string
 	BootstrapUser                     string
 	CurrentUser                       string
+	IsPanelAdmin                      bool
+	Jobs                              []system.JobStatus
+	ActiveJob                         *system.JobStatus
 	AuthProvider                      string
 	RequestError                      string
 	SuccessMessage                    string
@@ -383,6 +389,7 @@ func New(cfg config.Config, logger *slog.Logger, dataStore *store.Store, metrics
 		store:              dataStore,
 		metrics:            cachedMetricsCollector{MetricsCollector: metrics, cache: cache},
 		live:               system.NewLiveSampler(liveSampleInterval, liveSampleCapacity),
+		slowCache:          newReadCache(),
 		users:              cachedUserManager{UserManager: system.NewHelperUserManager(helperClient), cache: cache},
 		databases:          system.NewHelperDatabaseManager(helperClient),
 		nginx:              system.NewHelperNginxManager(helperClient),
@@ -510,6 +517,14 @@ func (a *App) registerRoutes() {
 	a.router.HandleFunc("/processes/options", a.handleProcessOptions)
 	a.router.HandleFunc("/processes/stream", a.handleProcessesStream)
 	a.router.HandleFunc("/ports", a.handlePorts)
+	a.router.HandleFunc("/maintenance", a.handleMaintenance)
+	a.router.HandleFunc("/maintenance/status", a.handleMaintenanceStatus)
+	a.router.HandleFunc("/maintenance/action", a.handleMaintenanceAction)
+	a.router.HandleFunc("/jobs/log", a.handleJobLog)
+	a.router.HandleFunc("/jobs/cancel", a.handleJobCancel)
+	a.router.HandleFunc("/migration", a.handleMigration)
+	a.router.HandleFunc("/migration/inventory", a.handleMigrationInventory)
+	a.router.HandleFunc("/migration/action", a.handleMigrationAction)
 	a.router.HandleFunc("/nginx", a.handleNginxConfigs)
 	a.router.HandleFunc("/logs", a.handleLogs)
 	a.router.HandleFunc("/firewall", a.handleFirewall)

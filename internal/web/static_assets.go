@@ -11,7 +11,7 @@ import (
 // them with ?v=<hash> and browsers can keep them cached between deploys.
 func staticAssetVersion(staticRoot fs.FS) string {
 	hash := sha256.New()
-	for _, name := range []string{"app.css", "app.js", "ui.js", "dashboard.js"} {
+	for _, name := range []string{"app.css", "app.js", "ui.js", "dashboard.js", "jobs.js", "maintenance.js", "migration.js"} {
 		content, err := fs.ReadFile(staticRoot, name)
 		if err != nil {
 			continue

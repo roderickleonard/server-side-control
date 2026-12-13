@@ -1,0 +1,177 @@
+{{define "content"}}
+<div class="maint" data-maintenance data-status-endpoint="/maintenance/status" data-action-endpoint="/maintenance/action" data-admin="{{if .IsPanelAdmin}}1{{end}}"{{if .ActiveJob}} data-active-job="{{.ActiveJob.ID}}"{{end}}>
+
+<div class="page-head">
+    <div>
+        <h2>Maintenance</h2>
+        <p class="page-head-sub">
+            <span data-m="os">Loading system status…</span>
+            · kernel <span class="mono" data-m="kernel">–</span>
+            · lists updated <span data-m="lists-age">–</span>
+        </p>
+    </div>
+    <div class="page-head-actions">
+        <button type="button" class="btn-cta" data-m-action="refresh_lists" {{if not .IsPanelAdmin}}disabled{{end}}><i class="bi bi-arrow-clockwise"></i> Check for updates</button>
+        <button type="button" class="btn-cta" data-dialog-open="maint-update-dialog" data-fill-mode="all" data-m-needs-updates {{if not .IsPanelAdmin}}disabled{{end}}><i class="bi bi-box-arrow-in-down"></i> Update everything</button>
+        <button type="button" class="btn-cta is-primary" data-dialog-open="maint-update-dialog" data-fill-mode="security" data-m-needs-updates {{if not .IsPanelAdmin}}disabled{{end}}><i class="bi bi-shield-check"></i> Install security updates</button>
+    </div>
+</div>
+
+{{if not .IsPanelAdmin}}
+<div class="alert">You can view this page, but only the panel admin account can install updates or reboot the server.</div>
+{{end}}
+{{if .RequestError}}<div class="alert">{{.RequestError}}</div>{{end}}
+
+<div class="maint-banners" data-m="banners"></div>
+
+<section class="kpi-grid">
+    <article class="kpi">
+        <header><span><i class="bi bi-shield-exclamation"></i> Security updates</span><small data-m="cve-count">–</small></header>
+        <strong data-m="security-count">–</strong>
+        <p class="kpi-note" data-m="security-note">&nbsp;</p>
+    </article>
+    <article class="kpi">
+        <header><span><i class="bi bi-box-seam"></i> All updates</span><small data-m="mysql-note"></small></header>
+        <strong data-m="all-count">–</strong>
+        <p class="kpi-note" data-m="all-note">&nbsp;</p>
+    </article>
+    <article class="kpi">
+        <header><span><i class="bi bi-motherboard"></i> Kernel</span><small data-m="livepatch"></small></header>
+        <strong class="kpi-text" data-m="kernel-state">–</strong>
+        <p class="kpi-note mono" data-m="kernel-note">&nbsp;</p>
+    </article>
+    <article class="kpi">
+        <header><span><i class="bi bi-clock-history"></i> Auto updates</span><small data-m="auto-last"></small></header>
+        <strong class="kpi-text" data-m="auto-state">–</strong>
+        <p class="kpi-note" data-m="auto-note">&nbsp;</p>
+    </article>
+</section>
+
+<section class="panel list-panel" data-m-job-panel{{if not .ActiveJob}} hidden{{end}}>
+    <div class="list-toolbar">
+        <h3 class="list-title"><i class="bi bi-terminal"></i> <span data-job-title>{{if .ActiveJob}}{{.ActiveJob.Title}}{{else}}Job{{end}}</span> <small data-job-step></small></h3>
+        <span class="job-state" data-job-state></span>
+    </div>
+    <pre class="job-log" data-job-log aria-live="polite"></pre>
+</section>
+
+<section class="maint-grid">
+    <article class="panel list-panel">
+        <div class="list-toolbar">
+            <h3 class="list-title"><i class="bi bi-list-check"></i> Available updates</h3>
+            <div class="seg" role="tablist" data-m-filter>
+                <button type="button" class="is-active" data-value="security">Security</button>
+                <button type="button" data-value="all">All</button>
+            </div>
+        </div>
+        <div class="table-scroll">
+            <table class="dense-table">
+                <thead><tr><th>Package</th><th>Version</th><th>Fixes</th></tr></thead>
+                <tbody data-m="packages"><tr><td colspan="3" class="muted-cell">Loading…</td></tr></tbody>
+            </table>
+        </div>
+    </article>
+
+    <div class="maint-side">
+        <article class="panel list-panel">
+            <div class="list-toolbar">
+                <h3 class="list-title"><i class="bi bi-power"></i> Reboot</h3>
+                <span data-m="reboot-pill"></span>
+            </div>
+            <div class="maint-block">
+                <p class="muted maint-copy" data-m="reboot-copy">Checking…</p>
+                <div class="maint-reboot-actions">
+                    <button type="button" class="btn-cta is-danger" data-dialog-open="maint-reboot-dialog" data-fill-mode="soon" {{if not .IsPanelAdmin}}disabled{{end}}><i class="bi bi-arrow-repeat"></i> Reboot now</button>
+                    <button type="button" class="btn-cta" data-dialog-open="maint-reboot-dialog" data-fill-mode="at" {{if not .IsPanelAdmin}}disabled{{end}}><i class="bi bi-alarm"></i> Schedule</button>
+                    <button type="button" class="btn-cta" data-m-action="cancel_reboot" data-m-scheduled-only hidden {{if not .IsPanelAdmin}}disabled{{end}}><i class="bi bi-x-circle"></i> Cancel</button>
+                </div>
+            </div>
+        </article>
+
+        <article class="panel list-panel">
+            <div class="list-toolbar">
+                <h3 class="list-title"><i class="bi bi-hdd-network"></i> PM2 after reboot</h3>
+            </div>
+            <table class="dense-table">
+                <thead><tr><th>User</th><th class="num">Online</th><th>On boot</th><th class="actions-col"></th></tr></thead>
+                <tbody data-m="pm2"><tr><td colspan="4" class="muted-cell">Loading…</td></tr></tbody>
+            </table>
+        </article>
+
+        <article class="panel list-panel" data-m="services-panel" hidden>
+            <div class="list-toolbar">
+                <h3 class="list-title"><i class="bi bi-arrow-clockwise"></i> Services using old libraries</h3>
+            </div>
+            <p class="muted maint-copy maint-block">These restart with the next reboot.</p>
+            <ul class="maint-services" data-m="services"></ul>
+        </article>
+    </div>
+</section>
+
+<section class="panel list-panel">
+    <div class="list-toolbar">
+        <h3 class="list-title"><i class="bi bi-clock-history"></i> Recent jobs</h3>
+    </div>
+    {{if .Jobs}}
+    <table class="dense-table">
+        <thead><tr><th>Job</th><th>Started</th><th>By</th><th>Result</th><th class="actions-col"></th></tr></thead>
+        <tbody>
+            {{range .Jobs}}
+            <tr>
+                <td><span class="row-title">{{.Title}}</span><span class="row-sub mono">{{.ID}}</span></td>
+                <td class="muted-cell" data-unix="{{.CreatedAt}}">–</td>
+                <td class="muted-cell">{{if .StartedBy}}{{.StartedBy}}{{else}}–{{end}}</td>
+                <td><span class="pm2-status {{if eq .State "succeeded"}}is-ok{{else if or (eq .State "failed") (eq .State "cancelled")}}is-bad{{else}}is-idle{{end}}">{{.State}}</span>{{if .Error}}<span class="row-sub">{{.Error}}</span>{{end}}</td>
+                <td class="actions-col"><button type="button" class="icon-btn" data-job-open="{{.ID}}" data-job-name="{{.Title}}" title="Show output"><i class="bi bi-terminal"></i></button></td>
+            </tr>
+            {{end}}
+        </tbody>
+    </table>
+    {{else}}
+    <p class="list-empty">No jobs yet.</p>
+    {{end}}
+</section>
+
+<dialog class="ui-dialog" id="maint-update-dialog" aria-labelledby="maint-update-title">
+    <form method="dialog" data-m-update-form data-no-ajax>
+        <input type="hidden" name="mode" data-fill="mode">
+        <div class="ui-dialog-head">
+            <h3 id="maint-update-title" data-m-update-title>Install updates</h3>
+            <button type="button" class="ui-dialog-close" data-dialog-close aria-label="Close"><i class="bi bi-x-lg"></i></button>
+        </div>
+        <div class="ui-dialog-body">
+            <p class="muted maint-copy" data-m-update-summary></p>
+            <div data-m-update-exclude></div>
+            <ul class="maint-warnings" data-m-update-warnings></ul>
+            <p class="muted maint-copy">The job runs in the background on the server. You can close this page; progress stays in Recent jobs. Package installs cannot be cancelled once started.</p>
+            <div class="ui-dialog-actions">
+                <button type="button" class="btn-cta" data-dialog-close>Cancel</button>
+                <button type="submit" class="btn-cta is-primary"><i class="bi bi-play-fill"></i> Start</button>
+            </div>
+        </div>
+    </form>
+</dialog>
+
+<dialog class="ui-dialog" id="maint-reboot-dialog" aria-labelledby="maint-reboot-title">
+    <form method="dialog" data-m-reboot-form data-no-ajax>
+        <input type="hidden" name="mode" data-fill="mode">
+        <div class="ui-dialog-head">
+            <h3 id="maint-reboot-title">Reboot the server</h3>
+            <button type="button" class="ui-dialog-close" data-dialog-close aria-label="Close"><i class="bi bi-x-lg"></i></button>
+        </div>
+        <div class="ui-dialog-body">
+            <p class="muted maint-copy" data-m-reboot-when-soon>The server restarts in about one minute. Every site is offline until it is back, usually one to three minutes.</p>
+            <label data-m-reboot-when-at><span>Reboot at (server time)</span><input type="time" name="at" value="04:00"></label>
+            <div data-m-reboot-risks></div>
+            <div class="ui-dialog-actions">
+                <button type="button" class="btn-cta" data-dialog-close>Cancel</button>
+                <button type="submit" class="btn-cta is-danger"><i class="bi bi-power"></i> Reboot</button>
+            </div>
+        </div>
+    </form>
+</dialog>
+
+</div>
+<script src="/static/jobs.js?v={{.AssetVersion}}"></script>
+<script src="/static/maintenance.js?v={{.AssetVersion}}"></script>
+{{end}}

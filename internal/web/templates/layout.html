@@ -68,6 +68,12 @@
                         <a class="nav-link {{if eq .CurrentPath "/nginx"}}is-active{{end}}" href="/nginx">
                             <i class="bi bi-file-earmark-code"></i><span>Nginx</span>
                         </a>
+                        <a class="nav-link {{if eq .CurrentPath "/maintenance"}}is-active{{end}}" href="/maintenance">
+                            <i class="bi bi-shield-check"></i><span>Maintenance</span>
+                        </a>
+                        <a class="nav-link {{if eq .CurrentPath "/migration"}}is-active{{end}}" href="/migration">
+                            <i class="bi bi-truck"></i><span>Migration</span>
+                        </a>
                         <a class="nav-link {{if eq .CurrentPath "/logs"}}is-active{{end}}" href="/logs">
                             <i class="bi bi-journal-code"></i><span>Audit Logs</span>
                         </a>
