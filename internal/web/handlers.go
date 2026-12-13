@@ -491,10 +491,8 @@ func (a *App) handleSettings(w http.ResponseWriter, r *http.Request) {
 			data.RequestError = "Two-step verification is not enabled for this account."
 			break
 		}
-		if !auth.ValidateTOTP(security.TOTPSecret, data.TOTPCode, time.Now()) {
-			data.RequestError = "Verification code is invalid."
-			break
-		}
+		// The signed-in session is proof enough: someone who lost the
+		// authenticator app can still turn it off.
 		if err := a.store.DisablePanelUserTOTP(r.Context(), identity.Username); err != nil {
 			data.RequestError = "Two-step verification could not be disabled: " + err.Error()
 			break

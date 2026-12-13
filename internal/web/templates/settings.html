@@ -232,7 +232,7 @@
         </div>
         {{end}}
         {{if .TOTPEnabled}}
-        <form method="post" class="stack-form compact-form" style="margin-top:16px;">
+        <form method="post" class="stack-form compact-form" style="margin-top:16px;" data-confirm-message="Turn off two-step verification? Signing in will need only the password, and the recovery codes stop working.">
             <input type="hidden" name="settings_action" value="disable_totp">
             <input type="hidden" name="panel_listen_addr" value="{{.PanelListenAddr}}">
             <input type="hidden" name="panel_base_url" value="{{.PanelBaseURL}}">
@@ -243,10 +243,6 @@
             <input type="hidden" name="smtp_password" value="{{.SMTPPassword}}">
             <input type="hidden" name="smtp_from" value="{{.SMTPFrom}}">
             <input type="hidden" name="smtp_to" value="{{.SMTPTo}}">
-            <label>
-                <span>Current verification code</span>
-                <input type="text" name="totp_code" value="{{.TOTPCode}}" inputmode="numeric" autocomplete="one-time-code" placeholder="123456" required>
-            </label>
             <div class="form-actions">
                 <button type="submit" class="btn btn-sm btn-outline-secondary">Disable two-step verification</button>
             </div>
