@@ -24,6 +24,10 @@ if [[ "${EUID}" -ne 0 ]]; then
     exit 1
 fi
 
+# go mod tidy and go build use the current directory, so run from the
+# repository no matter where the installer or updater was started.
+cd "$ROOT_DIR"
+
 export DEBIAN_FRONTEND=noninteractive
 
 write_install_state() {
