@@ -636,29 +636,22 @@ func (a *App) handleSettings(w http.ResponseWriter, r *http.Request) {
 // changeCurrentUserPassword re-checks the current password, then stores the
 // new one: as a panel hash for the admin account, or as the Linux password for
 // PAM users. It returns a user-facing message and whether it succeeded.
+// changeCurrentUserPassword changes the password of the signed-in account.
+// The panel admin only needs the new password: the session is already
+// authenticated, and a forgotten password could not be entered anyway. A
+// Linux account must confirm its current password, because the change also
+// applies to SSH and sudo.
 func (a *App) changeCurrentUserPassword(r *http.Request, identity auth.Identity) (string, bool) {
-	current := r.FormValue("current_password")
 	next := r.FormValue("new_password")
 	confirm := r.FormValue("confirm_password")
-	clientIP := a.clientAddress(r)
 	switch {
-	case current == "" || next == "":
-		return "Enter your current password and a new password.", false
+	case next == "":
+		return "Enter a new password.", false
 	case next != confirm:
 		return "The new passwords do not match.", false
-	case next == current:
-		return "Choose a password that is different from the current one.", false
 	}
 	if err := auth.ValidatePanelPassword(next); err != nil {
 		return "New password is too weak: use 12-72 characters with letters and numbers or symbols.", false
-	}
-	if err := a.loginRateLimiter.Check(clientIP, identity.Username); err != nil {
-		return "Too many attempts. Please wait before trying again.", false
-	}
-	if _, err := a.auth.Authenticate(r.Context(), identity.Username, current); err != nil {
-		a.loginRateLimiter.RecordFailure(clientIP, identity.Username)
-		a.recordAudit(r.Context(), "panel.password.change", identity.Username, "failure", map[string]any{"reason": "current password rejected"})
-		return "Current password is incorrect.", false
 	}
 	if a.adminAuth != nil && identity.Username == a.adminAuth.Username() {
 		if a.store == nil {
@@ -674,6 +667,23 @@ func (a *App) changeCurrentUserPassword(r *http.Request, identity auth.Identity)
 		}
 		a.recordAudit(r.Context(), "panel.password.change", identity.Username, "success", map[string]any{"target": "panel"})
 		return "Admin password changed. The installer password in panel.env no longer works.", true
+	}
+
+	current := r.FormValue("current_password")
+	if current == "" {
+		return "Enter your current password.", false
+	}
+	if next == current {
+		return "Choose a password that is different from the current one.", false
+	}
+	clientIP := a.clientAddress(r)
+	if err := a.loginRateLimiter.Check(clientIP, identity.Username); err != nil {
+		return "Too many attempts. Please wait before trying again.", false
+	}
+	if _, err := a.auth.Authenticate(r.Context(), identity.Username, current); err != nil {
+		a.loginRateLimiter.RecordFailure(clientIP, identity.Username)
+		a.recordAudit(r.Context(), "panel.password.change", identity.Username, "failure", map[string]any{"reason": "current password rejected"})
+		return "Current password is incorrect.", false
 	}
 	if err := a.users.SetLinuxUserPassword(identity.Username, next); err != nil {
 		a.recordAudit(r.Context(), "panel.password.change", identity.Username, "failure", map[string]any{"target": "linux", "error": err.Error()})

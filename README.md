@@ -8,7 +8,8 @@ Implemented now:
 - Go HTTP panel with graceful shutdown
 - Interactive installer that writes an env file
 - Login with three methods: username + password, passkey (usernameless), or username + password + authenticator code (TOTP, with recovery codes)
-- Admin password change from Settings (stored as a bcrypt hash in MySQL; `PANEL_BOOTSTRAP_PASSWORD` only applies until the first change); Linux users change their own password through the helper
+- Admin password change from Settings without re-entering the old one (stored as a bcrypt hash in MySQL; `PANEL_BOOTSTRAP_PASSWORD` only applies until the first change); Linux users confirm their current password and change it through the helper
+- Forgotten admin password: run `sudo server-side-control reset-admin-password` on the server (add `--disable-2fa` if the authenticator is lost too)
 - PAM-backed Linux authentication on Ubuntu for non-admin users
 - Automatic MySQL migration runner on startup
 - Live dashboard: CPU, memory and network sampled every 2 seconds into a five-minute history, drawn as SVG charts, plus a PM2 table for every site owner linked to its site or subdomain

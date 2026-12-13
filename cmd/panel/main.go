@@ -22,6 +22,9 @@ func main() {
 		slog.Error("load config", "error", err)
 		os.Exit(1)
 	}
+	if len(os.Args) > 1 && os.Args[1] == resetAdminPasswordCommand {
+		os.Exit(runResetAdminPassword(cfg, os.Args[2:], os.Stdout, os.Stderr))
+	}
 	if cfg.BootstrapPassword == "" {
 		slog.Error("load config", "error", "PANEL_BOOTSTRAP_PASSWORD must be set")
 		os.Exit(1)
