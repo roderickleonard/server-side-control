@@ -64,9 +64,12 @@ func main() {
 	// The admin account is checked first: it is a constant-time comparison,
 	// while a failed PAM attempt costs about two seconds of pam_faildelay.
 	adminAuthenticator := auth.NewAdminAuthenticator(cfg.BootstrapUser, cfg.BootstrapPassword, passwordLookup)
+	// Linux accounts sign in through PAM only when the admin lists them in
+	// PANEL_PAM_ALLOWED_USERS; by default only the admin account can sign in.
+	access := auth.NewPanelAccess(cfg.BootstrapUser, cfg.PAMAllowedUsers)
 	authenticator := auth.NewChainAuthenticator(
 		adminAuthenticator,
-		auth.NewPAMAuthenticator(cfg.PAMService),
+		auth.NewAllowlistAuthenticator(auth.NewPAMAuthenticator(cfg.PAMService), access),
 	)
 	sessions := auth.NewSessionManager(12 * time.Hour)
 

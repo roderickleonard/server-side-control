@@ -28,10 +28,20 @@ var errAdminOnly = errors.New("only the panel admin account can do this")
 // through PAM is not the admin.
 func (a *App) isPanelAdmin(ctx context.Context) bool {
 	identity, ok := auth.IdentityFromContext(ctx)
-	if !ok || a.adminAuth == nil {
+	if !ok {
 		return false
 	}
-	return identity.Username == a.adminAuth.Username() && identity.AuthProvider != "pam"
+	return a.panelAccess().IsAdmin(identity)
+}
+
+// panelAccess returns who may use the panel: the admin, plus the Linux
+// accounts listed in PANEL_PAM_ALLOWED_USERS.
+func (a *App) panelAccess() *auth.PanelAccess {
+	adminUsername := ""
+	if a.adminAuth != nil {
+		adminUsername = a.adminAuth.Username()
+	}
+	return auth.NewPanelAccess(adminUsername, a.cfg.PAMAllowedUsers)
 }
 
 func (a *App) currentUsername(ctx context.Context) string {

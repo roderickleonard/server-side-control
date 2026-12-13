@@ -839,6 +839,11 @@ func (a *App) handlePasskeyLoginFinish(w http.ResponseWriter, r *http.Request) {
 	}
 	identity := auth.Identity{Username: passkey.LinuxUser, DisplayName: passkey.LinuxUser, AuthProvider: "passkey"}
 	a.webauthnChallenges.Delete(r.Context(), challenge.ID)
+	if !a.panelAccess().Allows(identity) {
+		a.recordAudit(r.Context(), "auth.login.passkey", passkey.LinuxUser, "failure", map[string]any{"error": "account has no panel access"})
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "This account is not allowed to use the panel."})
+		return
+	}
 	if !a.completeAuthenticatedLogin(w, r, identity, "passkey") {
 		return
 	}

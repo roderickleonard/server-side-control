@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kaganyegin/server-side-control/internal/auth"
 )
@@ -122,5 +123,42 @@ func TestRunMigrationActionValidatesInput(t *testing.T) {
 		if err == nil || strings.Contains(err.Error(), "helper") {
 			t.Errorf("%s: expected a validation error, got %v", name, err)
 		}
+	}
+}
+
+func TestSessionMiddlewareEndsSessionsWithoutPanelAccess(t *testing.T) {
+	sessions := auth.NewSessionManager(time.Hour)
+	app := &App{adminAuth: auth.NewAdminAuthenticator("admin", "secret-env-123", nil), sessions: sessions}
+	app.cfg.SessionCookieName = "ssc_session"
+	reached := false
+	handler := app.sessionMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { reached = true }))
+
+	request := func(identity auth.Identity) (*httptest.ResponseRecorder, string) {
+		session, err := sessions.Create(context.Background(), identity, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := httptest.NewRequest(http.MethodGet, "/sites", nil)
+		r.AddCookie(&http.Cookie{Name: "ssc_session", Value: session.ID})
+		recorder := httptest.NewRecorder()
+		reached = false
+		handler.ServeHTTP(recorder, r)
+		return recorder, session.ID
+	}
+
+	if recorder, _ := request(auth.Identity{Username: "admin", AuthProvider: "passkey"}); !reached || recorder.Code != http.StatusOK {
+		t.Fatalf("the admin keeps access: %d", recorder.Code)
+	}
+	recorder, id := request(auth.Identity{Username: "meetly", AuthProvider: "pam"})
+	if reached || recorder.Code != http.StatusSeeOther || recorder.Header().Get("Location") != "/login" {
+		t.Fatalf("an unlisted Linux account must be sent to /login: %d", recorder.Code)
+	}
+	if _, err := sessions.Get(context.Background(), id); err == nil {
+		t.Fatal("the refused session must be deleted")
+	}
+
+	app.cfg.PAMAllowedUsers = []string{"meetly"}
+	if recorder, _ := request(auth.Identity{Username: "meetly", AuthProvider: "pam"}); !reached {
+		t.Fatalf("a listed Linux account keeps access: %d", recorder.Code)
 	}
 }

@@ -44,6 +44,13 @@ func (a *App) sessionMiddleware(next http.Handler) http.Handler {
 			http.Redirect(w, r, "/login", http.StatusSeeOther)
 			return
 		}
+		if !a.panelAccess().Allows(session.Identity) {
+			// The account lost panel access (or never had it): end the session.
+			a.sessions.Delete(r.Context(), session.ID)
+			a.clearSessionCookie(w)
+			http.Redirect(w, r, "/login", http.StatusSeeOther)
+			return
+		}
 
 		next.ServeHTTP(w, r.WithContext(auth.ContextWithIdentity(r.Context(), session.Identity)))
 	})

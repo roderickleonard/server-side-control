@@ -18,6 +18,7 @@ type Config struct {
 	BootstrapUser           string
 	BootstrapPassword       string
 	PAMService              string
+	PAMAllowedUsers         []string
 	SessionCookieName       string
 	ServiceName             string
 	SMTPHost                string
@@ -55,6 +56,7 @@ func Load() (Config, error) {
 		BootstrapUser:           getenv("PANEL_BOOTSTRAP_USER", "admin"),
 		BootstrapPassword:       os.Getenv("PANEL_BOOTSTRAP_PASSWORD"),
 		PAMService:              getenv("PANEL_PAM_SERVICE", "login"),
+		PAMAllowedUsers:         splitList(os.Getenv("PANEL_PAM_ALLOWED_USERS")),
 		SessionCookieName:       getenv("PANEL_SESSION_COOKIE_NAME", "ssc_session"),
 		ServiceName:             getenv("PANEL_SERVICE_NAME", "server-side-control"),
 		SMTPHost:                getenv("PANEL_SMTP_HOST", ""),
@@ -103,6 +105,7 @@ func (c Config) ToEnv() string {
 		fmt.Sprintf("PANEL_BOOTSTRAP_USER=%s", c.BootstrapUser),
 		fmt.Sprintf("PANEL_BOOTSTRAP_PASSWORD=%s", c.BootstrapPassword),
 		fmt.Sprintf("PANEL_PAM_SERVICE=%s", c.PAMService),
+		fmt.Sprintf("PANEL_PAM_ALLOWED_USERS=%s", strings.Join(c.PAMAllowedUsers, ",")),
 		fmt.Sprintf("PANEL_SESSION_COOKIE_NAME=%s", c.SessionCookieName),
 		fmt.Sprintf("PANEL_SERVICE_NAME=%s", c.ServiceName),
 		fmt.Sprintf("PANEL_SMTP_HOST=%s", c.SMTPHost),
@@ -172,4 +175,15 @@ func loadEnvFile(path string) error {
 	}
 
 	return scanner.Err()
+}
+
+// splitList reads a comma- or space-separated list from the environment.
+func splitList(raw string) []string {
+	var out []string
+	for _, item := range strings.FieldsFunc(raw, func(r rune) bool { return r == ',' || r == ' ' }) {
+		if item = strings.TrimSpace(item); item != "" {
+			out = append(out, item)
+		}
+	}
+	return out
 }

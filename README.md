@@ -10,7 +10,7 @@ Implemented now:
 - Login with three methods: username + password, passkey (usernameless), or username + password + authenticator code (TOTP, with recovery codes)
 - Admin password change from Settings without re-entering the old one (stored as a bcrypt hash in MySQL; `PANEL_BOOTSTRAP_PASSWORD` only applies until the first change); Linux users confirm their current password and change it through the helper
 - Forgotten admin password: run `sudo server-side-control reset-admin-password` on the server (add `--disable-2fa` if the authenticator is lost too)
-- PAM-backed Linux authentication on Ubuntu for non-admin users
+- PAM-backed Linux sign-in, off by default: only the Linux accounts listed in `PANEL_PAM_ALLOWED_USERS` can sign in (with their password or a passkey they registered). Every panel action runs as root through the helper, so a listed account can change the whole server; only the panel admin can run maintenance and migration. Removing a name ends that account's sessions on its next request
 - Automatic MySQL migration runner on startup
 - Live dashboard: CPU, memory and network sampled every 2 seconds into a five-minute history, drawn as SVG charts, plus a PM2 table for every site owner linked to its site or subdomain
 - Linux user creation with optional home directory provisioning
@@ -77,6 +77,7 @@ The installer writes these values to `panel.env`:
 - `PANEL_BOOTSTRAP_USER`
 - `PANEL_BOOTSTRAP_PASSWORD`
 - `PANEL_PAM_SERVICE`
+- `PANEL_PAM_ALLOWED_USERS` (comma-separated Linux accounts that may sign in; empty means only the admin)
 - `PANEL_SESSION_COOKIE_NAME`
 - `PANEL_MYSQL_ADMIN_DEFAULTS_FILE`
 - `PANEL_NGINX_BINARY`

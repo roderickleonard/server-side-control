@@ -389,3 +389,13 @@ func TestConfigToEnv(t *testing.T) {
 		}
 	})
 }
+
+func TestSplitList(t *testing.T) {
+	got := splitList(" deploy, meetly  ops,,")
+	if len(got) != 3 || got[0] != "deploy" || got[1] != "meetly" || got[2] != "ops" {
+		t.Fatalf("got %q", got)
+	}
+	if splitList("") != nil {
+		t.Fatal("empty input means no users")
+	}
+}
