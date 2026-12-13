@@ -694,12 +694,27 @@ func parseDefaultNodeVersion(output string) string {
 	return ""
 }
 
+// nodeRemoteVersionsCachePath keeps the `nvm ls-remote` output between helper
+// runs: the list comes from nodejs.org and changes a few times a month, while
+// panel pages asked for it on every load.
+const (
+	nodeRemoteVersionsCachePath = "/var/cache/server-side-control/node-remote-versions.txt"
+	nodeRemoteVersionsCacheTTL  = 12 * time.Hour
+)
+
 func listAvailableNodeVersions(user string, homeDirectory string) []string {
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
-	defer cancel()
-	output, err := runBashAsUser(ctx, user, buildNVMCommand(homeDirectory, "nvm ls-remote --no-colors"))
-	if err != nil {
-		return commonNodeVersionChoices()
+	output := readNodeRemoteVersionsCache()
+	if output == "" {
+		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+		defer cancel()
+		fetched, err := runBashAsUser(ctx, user, buildNVMCommand(homeDirectory, "nvm ls-remote --no-colors"))
+		if err != nil {
+			return commonNodeVersionChoices()
+		}
+		output = fetched
+		if len(installedNodePattern.FindAllString(output, -1)) > 0 {
+			writeNodeRemoteVersionsCache(output)
+		}
 	}
 	versions := installedNodePattern.FindAllString(output, -1)
 	if len(versions) == 0 {
@@ -797,4 +812,29 @@ func composerInstallScript() string {
 		"php composer-setup.php --no-ansi --install-dir=/usr/local/bin --filename=composer",
 		"composer --version --no-ansi",
 	}, "; ")
+}
+
+func readNodeRemoteVersionsCache() string {
+	info, err := os.Stat(nodeRemoteVersionsCachePath)
+	if err != nil || time.Since(info.ModTime()) > nodeRemoteVersionsCacheTTL {
+		return ""
+	}
+	data, err := os.ReadFile(nodeRemoteVersionsCachePath)
+	if err != nil {
+		return ""
+	}
+	return string(data)
+}
+
+func writeNodeRemoteVersionsCache(output string) {
+	if err := os.MkdirAll(filepath.Dir(nodeRemoteVersionsCachePath), 0o755); err != nil {
+		return
+	}
+	temporary := nodeRemoteVersionsCachePath + ".tmp"
+	if err := os.WriteFile(temporary, []byte(output), 0o644); err != nil {
+		return
+	}
+	if err := os.Rename(temporary, nodeRemoteVersionsCachePath); err != nil {
+		_ = os.Remove(temporary)
+	}
 }

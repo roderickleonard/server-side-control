@@ -24,6 +24,11 @@
     </div>
 </div>
 
+{{if .SubdomainRootWarning}}
+<section class="alerts">
+    <div class="alert"><i class="bi bi-exclamation-octagon"></i> {{.SubdomainRootWarning}}</div>
+</section>
+{{end}}
 {{if .RequestError}}
 <section class="alerts">
     <div class="alert">{{.RequestError}}</div>
@@ -454,7 +459,7 @@
             <p class="muted details-note">No package.json scripts detected in this subdomain root.</p>
             {{end}}
         </form>
-        <form id="runtime-custom-form" class="stack-form compact-form" style="margin-top:16px;">
+        <form method="post" id="runtime-custom-form" class="stack-form compact-form" style="margin-top:16px;">
             <input type="hidden" id="runtime-custom-action" name="details_action" value="save_runtime_command">
             <input type="hidden" name="site_name" value="{{.SelectedSite.Name}}">
             <input type="hidden" name="subdomain_id" value="{{.SelectedSubdomain.ID}}">
@@ -938,7 +943,8 @@
             <input type="hidden" name="site_name" value="{{.SelectedSite.Name}}">
             <input type="hidden" name="subdomain_id" value="{{.SelectedSubdomain.ID}}">
             <label>
-                <span>.env</span>
+                <span>.env — <code>{{.EnvFilePath}}</code></span>
+                {{if .EnvFileNotice}}<div class="alert">{{.EnvFileNotice}}</div>{{end}}
                 <textarea name="env_content" rows="10">{{.EnvFileContent}}</textarea>
             </label>
             <div class="form-actions">
@@ -1004,7 +1010,7 @@
             {{end}}
         </div>
         {{end}}
-        <form method="post" class="inline-form" style="margin-top:16px;">
+        <form method="post" class="inline-form" style="margin-top:16px;" data-confirm-message="Delete {{.SelectedSubdomain.FullDomain}}? Its Nginx config, certificate, panel record and the files in {{.SelectedSubdomain.RootDirectory}} are removed. This cannot be undone.">
             <input type="hidden" name="details_action" value="delete_subdomain">
             <input type="hidden" name="site_name" value="{{.SelectedSite.Name}}">
             <input type="hidden" name="subdomain_id" value="{{.SelectedSubdomain.ID}}">

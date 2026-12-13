@@ -1023,6 +1023,16 @@ func handle(cfg config.Config, request system.HelperRequest) {
 		handleGitAuth(request)
 	case "pm2.list", "pm2.restart", "pm2.reload", "pm2.start", "pm2.stop", "pm2.logs":
 		handlePM2(request)
+	case "pm2.processes":
+		var input struct {
+			User string `json:"user"`
+		}
+		if err := json.Unmarshal(request.Input, &input); err != nil {
+			writeFailure(err, "")
+			return
+		}
+		processes, err := system.NewPM2Manager().Processes(input.User)
+		writeSuccess(processes, "", err)
 	case "php.switch":
 		var input struct {
 			ConfigPath string `json:"config_path"`
@@ -1308,12 +1318,8 @@ func handle(cfg config.Config, request system.HelperRequest) {
 		}
 		uid, _ := strconv.Atoi(u.Uid)
 		gid, _ := strconv.Atoi(u.Gid)
-		if err := os.WriteFile(cleanPath, []byte(input.Content), 0o600); err != nil {
-			writeFailure(fmt.Errorf("write env file: %w", err), "")
-			return
-		}
-		if err := os.Chown(cleanPath, uid, gid); err != nil {
-			writeFailure(fmt.Errorf("chown env file: %w", err), "")
+		if err := writeEnvFileNoFollow(cleanPath, []byte(input.Content), uid, gid); err != nil {
+			writeFailure(err, "")
 			return
 		}
 		writeSuccess(nil, "", nil)
@@ -1328,6 +1334,10 @@ func handle(cfg config.Config, request system.HelperRequest) {
 		cleanPath := filepath.Clean(input.Path)
 		if !filepath.IsAbs(cleanPath) || filepath.Base(cleanPath) != ".env" {
 			writeFailure(errors.New("invalid env file path"), "")
+			return
+		}
+		if err := refuseSymlinkedEnvFile(cleanPath); err != nil {
+			writeFailure(err, "")
 			return
 		}
 		content, err := os.ReadFile(cleanPath)
@@ -1879,4 +1889,54 @@ func writeSuccess(data any, output string, err error) {
 
 func writeFailure(err error, output string) {
 	_ = json.NewEncoder(os.Stdout).Encode(system.HelperResponse{OK: false, Error: err.Error(), Output: output})
+}
+
+// refuseSymlinkedEnvFile rejects a .env that is a symbolic link. A linked
+// .env (for example a subdomain pointing at its parent site) would make the
+// panel read or overwrite another project's secrets, and as root it would let
+// a site user redirect the write to any system file.
+func refuseSymlinkedEnvFile(path string) error {
+	info, err := os.Lstat(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return fmt.Errorf("inspect env file: %w", err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		target, _ := os.Readlink(path)
+		return fmt.Errorf("%s is a symbolic link to %s; replace it with a regular file before editing it here", path, target)
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("%s is not a regular file", path)
+	}
+	return nil
+}
+
+// writeEnvFileNoFollow writes a .env without following a symbolic link at
+// the final path component and hands it to the site owner.
+func writeEnvFileNoFollow(path string, content []byte, uid int, gid int) error {
+	if err := refuseSymlinkedEnvFile(path); err != nil {
+		return err
+	}
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC|syscall.O_NOFOLLOW, 0o600)
+	if err != nil {
+		return fmt.Errorf("write env file: %w", err)
+	}
+	if _, err := file.Write(content); err != nil {
+		_ = file.Close()
+		return fmt.Errorf("write env file: %w", err)
+	}
+	if err := file.Chmod(0o600); err != nil {
+		_ = file.Close()
+		return fmt.Errorf("chmod env file: %w", err)
+	}
+	if err := file.Chown(uid, gid); err != nil {
+		_ = file.Close()
+		return fmt.Errorf("chown env file: %w", err)
+	}
+	if err := file.Close(); err != nil {
+		return fmt.Errorf("close env file: %w", err)
+	}
+	return nil
 }

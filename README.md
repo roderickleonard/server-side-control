@@ -7,13 +7,16 @@ Server Side Control is a Go-based Ubuntu control panel for single-server operati
 Implemented now:
 - Go HTTP panel with graceful shutdown
 - Interactive installer that writes an env file
-- Session-based login screen
-- PAM-backed Linux authentication on Ubuntu with bootstrap fallback
+- Login with three methods: username + password, passkey (usernameless), or username + password + authenticator code (TOTP, with recovery codes)
+- Admin password change from Settings (stored as a bcrypt hash in MySQL; `PANEL_BOOTSTRAP_PASSWORD` only applies until the first change); Linux users change their own password through the helper
+- PAM-backed Linux authentication on Ubuntu for non-admin users
 - Automatic MySQL migration runner on startup
-- Ubuntu/Linux metrics collection for the dashboard
+- Live dashboard: CPU, memory and network sampled every 2 seconds into a five-minute history, drawn as SVG charts, plus a PM2 table for every site owner linked to its site or subdomain
 - Linux user creation with optional home directory provisioning
 - MySQL database and scoped user provisioning
 - Nginx site generation for reverse proxy, static, and PHP-FPM modes with validation and reload
+- Step-by-step new-site wizard: basics, stack (Node.js version with nvm/PM2 install, or a PHP version that can be installed on the spot), then an optional certificate
+- Subdomain roots must not overlap the parent site or another subdomain; `.env` files that are symbolic links are refused by the helper
 - Certbot-based TLS issuance from the Sites screen
 - Git clone/update deploy flow with optional post-deploy command execution under the selected Linux user
 - Deploy rollback to a recorded commit with release history metadata
@@ -92,6 +95,7 @@ The installer writes these values to `panel.env`:
 - MySQL tables are created automatically during startup if the DSN is reachable.
 - Database provisioning from the panel runs through the privileged helper and the saved MySQL admin defaults file instead of assuming the panel DSN has global MySQL privileges.
 - The Databases page can also rotate the saved MySQL admin password; when left blank, it generates a new secret, updates MySQL through the helper, and rewrites the root-only defaults file.
+- Read-only helper calls (runtime, repository, PM2, PHP, Linux user and DNS listings) are cached for a few seconds to a few minutes and cleared on every form post, so page loads do not wait on `sudo` round trips. Static assets are served with a content-hash `?v=` and long-lived cache headers; icons are self-hosted (no CDN), which the panel's Content-Security-Policy requires.
 - Nginx site application writes the vhost, runs `nginx -t`, and reloads only if validation succeeds; otherwise it rolls back the attempted change.
 - TLS automation uses `certbot --nginx` through the privileged helper and then re-validates Nginx before reload.
 - Deploy actions run through `sudo -u <user>` for git operations; optional post-deploy commands currently run via `sh -lc` under that user and should be treated as privileged operator input.

@@ -2,119 +2,61 @@
 <section class="login-shell">
     <div class="login-card">
         <div class="login-card-header">
-            <div class="login-card-header-icon">
-                <i class="bi bi-server"></i>
-            </div>
+            <div class="login-card-header-icon"><i class="bi bi-server"></i></div>
             <div class="login-card-header-text">
                 <h1>Sign in</h1>
                 <div class="brand-name">{{.AppName}}</div>
             </div>
         </div>
         <div class="login-card-body">
-            <p class="login-subtitle">Use your Ubuntu system account credentials to sign in via PAM. Passkeys sign you in directly. If you continue with your password and Two-Step Verification is enabled, the TOTP step is required after password verification.</p>
-            <div class="login-steps" aria-label="Sign in steps">
-                <div class="login-step {{if or (eq .LoginStage "username") (eq .LoginStage "")}}is-active{{else}}is-complete{{end}}">
-                    <span class="login-step-index">1</span>
-                    <span class="login-step-label">Username</span>
-                </div>
-                <div class="login-step {{if eq .LoginStage "passkey"}}is-active{{else if or (eq .LoginStage "password") .LoginRequiresTOTP}}is-complete{{end}}">
-                    <span class="login-step-index">2</span>
-                    <span class="login-step-label">Passkey or password</span>
-                </div>
-                <div class="login-step {{if .LoginRequiresTOTP}}is-active{{end}}">
-                    <span class="login-step-index">3</span>
-                    <span class="login-step-label">Password verification</span>
-                </div>
-            </div>
-            {{if .RequestError}}
-            <div class="alert" style="margin-bottom: 16px;">{{.RequestError}}</div>
-            {{end}}
-            {{if .SuccessMessage}}
-            <div class="alert success" style="margin-bottom: 16px;">{{.SuccessMessage}}</div>
-            {{end}}
+            {{if .RequestError}}<div class="alert login-alert" role="alert">{{.RequestError}}</div>{{end}}
+            {{if .SuccessMessage}}<div class="alert success login-alert">{{.SuccessMessage}}</div>{{end}}
+
             {{if .LoginRequiresTOTP}}
-            <form method="post" class="login-form" data-no-ajax>
+            <form method="post" action="/login" class="login-form" data-no-ajax>
                 <input type="hidden" name="login_action" value="verify_totp">
-                <label>
-                    <span>Username</span>
-                    <input type="text" value="{{.LoginUsername}}" autocomplete="username" readonly>
-                </label>
+                <div class="login-identity"><i class="bi bi-person-circle"></i><span>{{.LoginUsername}}</span><a href="/logout">Not you?</a></div>
                 <label>
                     <span>Verification code</span>
-                    <input type="text" name="totp_code" value="{{.TOTPCode}}" inputmode="numeric" autocomplete="one-time-code" placeholder="123456">
+                    <input type="text" name="totp_code" inputmode="numeric" pattern="[0-9 ]*" maxlength="7" autocomplete="one-time-code" placeholder="123 456" autofocus data-login-code>
                 </label>
-                <label>
-                    <span>Or recovery code</span>
-                    <input type="text" name="recovery_code" value="{{.RecoveryCode}}" autocomplete="one-time-code" placeholder="ABCDE-FGHIJ">
-                </label>
-                <button type="submit">
-                    <i class="bi bi-shield-lock"></i> Verify and sign in
-                </button>
-            </form>
-            <p class="login-subtitle" style="margin-top:16px;">Open Apple Passwords or your authenticator app and enter the current 6-digit code. Recovery codes also work once each if you cannot reach your authenticator.</p>
-            {{else if eq .LoginStage "passkey"}}
-            <form method="post" class="login-form" style="margin-bottom:12px;">
-                <input type="hidden" name="login_action" value="choose_username">
-                <label>
-                    <span>Username</span>
-                    <input type="text" id="login-username" name="username" value="{{.LoginUsername}}" autocomplete="username" autocapitalize="off" autocorrect="off" spellcheck="false" readonly>
-                </label>
-            </form>
-            <div class="panel" style="padding:14px;border:1px solid var(--border);margin-bottom:12px;">
-                <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
-                    <div>
-                        <strong>Passkey sign-in</strong>
-                        <p class="muted details-note" style="margin:6px 0 0 0;">Use your saved passkey to sign in directly on this device. If you prefer, you can continue with your password below.</p>
-                    </div>
-                    <button type="button" class="btn btn-sm btn-outline-secondary" id="passkey-login-button" data-passkey-autostart="{{if .LoginPasskeyAutostart}}1{{else}}0{{end}}" data-default-label="Sign in with passkey">
-                        <i class="bi bi-key"></i> Sign in with passkey
-                    </button>
-                </div>
-                <div id="passkey-login-status" class="login-passkey-status" style="display:none;">
-                    <span class="login-spinner" aria-hidden="true"></span>
-                    <span>Waiting for passkey confirmation on this device...</span>
-                </div>
-                <div id="passkey-login-error" class="alert" style="display:none;margin-top:12px;"></div>
-            </div>
-            <form method="post" class="login-form" id="password-fallback-form" {{if not .LoginPasswordVisible}}style="display:none;"{{end}}>
-                <input type="hidden" name="login_action" value="password_login">
-                <label>
-                    <span>Username</span>
-                    <input type="text" name="username" value="{{.LoginUsername}}" autocomplete="username" autocapitalize="off" autocorrect="off" spellcheck="false" readonly>
-                </label>
-                <label>
-                    <span>Password</span>
-                    <input type="password" name="password" autocomplete="current-password" placeholder="••••••••" required>
-                </label>
-                <button type="submit">
-                    <i class="bi bi-box-arrow-in-right"></i> Continue with password
-                </button>
-            </form>
-            {{else if eq .LoginStage "password"}}
-            <form method="post" class="login-form" data-no-ajax>
-                <input type="hidden" name="login_action" value="password_login">
-                <label>
-                    <span>Username</span>
-                    <input type="text" id="login-username" name="username" value="{{.LoginUsername}}" autocomplete="username" autocapitalize="off" autocorrect="off" spellcheck="false" readonly>
-                </label>
-                <label>
-                    <span>Password</span>
-                    <input type="password" name="password" autocomplete="current-password" placeholder="••••••••" required>
-                </label>
-                <button type="submit">
-                    <i class="bi bi-box-arrow-in-right"></i> Sign in
-                </button>
+                <details class="login-recovery">
+                    <summary>Use a recovery code instead</summary>
+                    <label><span>Recovery code</span><input type="text" name="recovery_code" autocomplete="off" placeholder="ABCDE-FGHIJ"></label>
+                </details>
+                <button type="submit"><i class="bi bi-shield-lock"></i> Verify and sign in</button>
             </form>
             {{else}}
-            <form method="post" class="login-form" data-no-ajax>
-                <input type="hidden" name="login_action" value="choose_username">
-                <label>
-                    <span>Username</span>
-                    <input type="text" id="login-username" name="username" value="{{.LoginUsername}}" autocomplete="username" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="e.g. ubuntu" required>
-                </label>
-                <button type="submit">
-                    <i class="bi bi-arrow-right"></i> Continue
-                </button>
+            <div class="login-methods" role="tablist" aria-label="Sign-in method" data-login-methods data-initial="{{.LoginStage}}">
+                <button type="button" role="tab" data-login-method="password"><i class="bi bi-key"></i><span>Password</span></button>
+                <button type="button" role="tab" data-login-method="passkey"><i class="bi bi-fingerprint"></i><span>Passkey</span></button>
+                <button type="button" role="tab" data-login-method="totp"><i class="bi bi-shield-lock"></i><span>Password + 2FA</span></button>
+            </div>
+
+            <form method="post" action="/login" class="login-form" data-no-ajax data-login-panel="password">
+                <input type="hidden" name="login_method" value="password">
+                <label><span>Username</span><input type="text" name="username" value="{{.LoginUsername}}" autocomplete="username" autocapitalize="off" autocorrect="off" spellcheck="false" required></label>
+                <label><span>Password</span><input type="password" name="password" autocomplete="current-password" required></label>
+                <button type="submit"><i class="bi bi-box-arrow-in-right"></i> Sign in</button>
+            </form>
+
+            <div class="login-form" data-login-panel="passkey">
+                <label><span>Username <em>(optional)</em></span><input type="text" id="passkey-username" value="{{.LoginUsername}}" autocomplete="username webauthn" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="Leave empty to choose a passkey"></label>
+                <button type="button" id="passkey-login-button" data-default-label="Sign in with passkey"><i class="bi bi-fingerprint"></i> Sign in with passkey</button>
+                <div id="passkey-login-status" class="login-passkey-status" hidden><span class="login-spinner" aria-hidden="true"></span><span>Confirm on your device…</span></div>
+                <div id="passkey-login-error" class="alert" hidden></div>
+            </div>
+
+            <form method="post" action="/login" class="login-form" data-no-ajax data-login-panel="totp">
+                <input type="hidden" name="login_method" value="totp">
+                <label><span>Username</span><input type="text" name="username" value="{{.LoginUsername}}" autocomplete="username" autocapitalize="off" autocorrect="off" spellcheck="false" required></label>
+                <label><span>Password</span><input type="password" name="password" autocomplete="current-password" required></label>
+                <label><span>Verification code</span><input type="text" name="totp_code" inputmode="numeric" pattern="[0-9 ]*" maxlength="7" autocomplete="one-time-code" placeholder="123 456" data-login-code></label>
+                <details class="login-recovery">
+                    <summary>Use a recovery code instead</summary>
+                    <label><span>Recovery code</span><input type="text" name="recovery_code" autocomplete="off" placeholder="ABCDE-FGHIJ"></label>
+                </details>
+                <button type="submit"><i class="bi bi-shield-check"></i> Sign in</button>
             </form>
             {{end}}
         </div>

@@ -54,13 +54,20 @@ func main() {
 		}
 	}
 
+	var passwordLookup auth.PasswordHashLookup
+	if dataStore != nil {
+		passwordLookup = dataStore.GetPanelUserPasswordHash
+	}
+	// The admin account is checked first: it is a constant-time comparison,
+	// while a failed PAM attempt costs about two seconds of pam_faildelay.
+	adminAuthenticator := auth.NewAdminAuthenticator(cfg.BootstrapUser, cfg.BootstrapPassword, passwordLookup)
 	authenticator := auth.NewChainAuthenticator(
+		adminAuthenticator,
 		auth.NewPAMAuthenticator(cfg.PAMService),
-		auth.NewBootstrapAuthenticator(cfg.BootstrapUser, cfg.BootstrapPassword),
 	)
 	sessions := auth.NewSessionManager(12 * time.Hour)
 
-	app, err := web.New(cfg, logger, dataStore, system.NewMetricsCollector(), authenticator, sessions)
+	app, err := web.New(cfg, logger, dataStore, system.NewMetricsCollector(), authenticator, adminAuthenticator, sessions)
 	if err != nil {
 		logger.Error("build web app", "error", err)
 		os.Exit(1)

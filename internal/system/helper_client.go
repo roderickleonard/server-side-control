@@ -461,6 +461,12 @@ func (m *helperPM2Manager) List(user string) (string, error) {
 	return m.call("pm2.list", user, "", 0)
 }
 
+func (m *helperPM2Manager) Processes(user string) ([]PM2Process, error) {
+	var processes []PM2Process
+	_, err := m.client.Call(context.Background(), "pm2.processes", map[string]any{"user": user}, &processes)
+	return processes, err
+}
+
 func (m *helperPM2Manager) Restart(user string, processName string) (string, error) {
 	return m.call("pm2.restart", user, processName, 0)
 }

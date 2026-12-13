@@ -7,6 +7,7 @@ require (
 	github.com/go-sql-driver/mysql v1.8.1
 	github.com/gorilla/websocket v1.5.3
 	github.com/msteinert/pam/v2 v2.0.0
+	golang.org/x/crypto v0.33.0
 	golang.org/x/term v0.29.0
 )
 

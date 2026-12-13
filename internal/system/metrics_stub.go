@@ -20,3 +20,9 @@ func (stubCollector) Snapshot() Snapshot {
 		},
 	}
 }
+
+// platformLiveReaders has no counters off Linux: the live charts report
+// themselves as unsupported.
+func platformLiveReaders() liveReaders {
+	return liveReaders{}
+}

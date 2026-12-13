@@ -1298,6 +1298,7 @@
             <input type="hidden" name="site_name" value="{{.SelectedSite.Name}}">
             <label>
                 <span>Content — <code>{{.SelectedSite.RootDirectory}}/.env</code></span>
+                {{if .EnvFileNotice}}<div class="alert">{{.EnvFileNotice}}</div>{{end}}
                 <textarea name="env_content" rows="14" style="font-family:monospace;font-size:13px;" placeholder="DATABASE_URL=mysql://user:pass@localhost/db
 APP_SECRET=...
 NODE_ENV=production">{{.EnvFileContent}}</textarea>

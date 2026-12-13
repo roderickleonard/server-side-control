@@ -92,100 +92,12 @@ document.addEventListener("DOMContentLoaded", () => {
         sbOverlay?.addEventListener("click", closeSidebar);
     }
 
-    const ownerSelect = document.getElementById("site-owner-select");
-    const siteNameInput = document.getElementById("site-name-input");
-    const rootPreview = document.getElementById("site-root-preview");
-
-    const computeRootDirectory = () => {
-        if (!ownerSelect || !siteNameInput || !rootPreview) {
-            return;
-        }
-
-        const selectedOption = ownerSelect.options[ownerSelect.selectedIndex];
-        const username = selectedOption ? (selectedOption.value || "") : "";
-        const siteName = (siteNameInput.value || "").trim();
-
-        if (!username || !siteName) {
-            rootPreview.textContent = "Select a Linux user and site name";
-            return;
-        }
-
-        const rootDirectory = `/var/www/${username}/${siteName}`;
-
-        rootPreview.textContent = rootDirectory;
-    };
-
-    ownerSelect?.addEventListener("change", computeRootDirectory);
-    siteNameInput?.addEventListener("input", computeRootDirectory);
-    computeRootDirectory();
-
-    const deleteSiteModal = document.getElementById("deleteSiteModal");
-    if (deleteSiteModal) {
-        const deleteSiteTitle = document.getElementById("delete-site-title");
-        const deleteSiteNameInput = document.getElementById("delete-site-name-input");
-        const deleteSiteDomain = document.getElementById("delete-site-domain");
-        const deleteSiteMode = document.getElementById("delete-site-mode");
-        const deleteSiteUpstream = document.getElementById("delete-site-upstream");
-        const deleteSiteRoot = document.getElementById("delete-site-root");
-        const deleteSiteConfig = document.getElementById("delete-site-config");
-        const deleteSiteForm = document.getElementById("delete-site-form");
-
-        document.querySelectorAll(".delete-site-trigger").forEach((trigger) => {
-            trigger.addEventListener("click", () => {
-                const siteName = trigger.getAttribute("data-site-name") || "site";
-                const siteDomain = trigger.getAttribute("data-site-domain") || "-";
-                const siteMode = trigger.getAttribute("data-site-mode") || "-";
-                const siteUpstream = trigger.getAttribute("data-site-upstream") || "-";
-                const siteRoot = trigger.getAttribute("data-site-root") || "-";
-                const siteConfig = trigger.getAttribute("data-site-config") || "-";
-
-                if (deleteSiteTitle) {
-                    deleteSiteTitle.textContent = `Delete ${siteName}`;
-                }
-                if (deleteSiteNameInput) {
-                    deleteSiteNameInput.value = siteName;
-                }
-                if (deleteSiteDomain) {
-                    deleteSiteDomain.textContent = siteDomain;
-                }
-                if (deleteSiteMode) {
-                    deleteSiteMode.textContent = siteMode;
-                }
-                if (deleteSiteUpstream) {
-                    deleteSiteUpstream.textContent = siteUpstream;
-                }
-                if (deleteSiteRoot) {
-                    deleteSiteRoot.textContent = siteRoot;
-                }
-                if (deleteSiteConfig) {
-                    deleteSiteConfig.textContent = siteConfig;
-                }
-                if (deleteSiteForm) {
-                    deleteSiteForm.reset();
-                    if (deleteSiteNameInput) {
-                        deleteSiteNameInput.value = siteName;
-                    }
-                }
-            });
-        });
-    }
-
     const totpQr = document.getElementById("totp-qr");
     const otpauthUri = totpQr ? (totpQr.getAttribute("data-otpauth-uri") || "") : "";
-    if (totpQr && otpauthUri) {
-        if (window.QRCode && typeof window.QRCode.toCanvas === "function") {
-            const canvas = document.createElement("canvas");
-            totpQr.appendChild(canvas);
-            window.QRCode.toCanvas(canvas, otpauthUri, { width: 192, margin: 1 }, () => {});
-        } else {
-            const image = document.createElement("img");
-            image.src = "https://api.qrserver.com/v1/create-qr-code/?size=192x192&data=" + encodeURIComponent(otpauthUri);
-            image.width = 192;
-            image.height = 192;
-            image.alt = "TOTP QR code";
-            image.loading = "lazy";
-            totpQr.appendChild(image);
-        }
+    if (totpQr && otpauthUri && window.QRCode && typeof window.QRCode.toCanvas === "function") {
+        const canvas = document.createElement("canvas");
+        totpQr.appendChild(canvas);
+        window.QRCode.toCanvas(canvas, otpauthUri, { width: 192, margin: 1 }, () => {});
     }
 
     const base64UrlToBytes = (value) => {
@@ -225,48 +137,74 @@ document.addEventListener("DOMContentLoaded", () => {
         return prepared;
     };
 
+    const loginMethods = document.querySelector("[data-login-methods]");
+    if (loginMethods) {
+        const storageKey = "ssc.loginMethod";
+        const panels = document.querySelectorAll("[data-login-panel]");
+        const selectMethod = (method, focus) => {
+            const valid = ["password", "passkey", "totp"].includes(method) ? method : "password";
+            loginMethods.querySelectorAll("[data-login-method]").forEach((button) => {
+                const active = button.getAttribute("data-login-method") === valid;
+                button.classList.toggle("is-active", active);
+                button.setAttribute("aria-selected", active ? "true" : "false");
+            });
+            panels.forEach((panel) => {
+                panel.hidden = panel.getAttribute("data-login-panel") !== valid;
+            });
+            try { localStorage.setItem(storageKey, valid); } catch (_) { /* storage unavailable */ }
+            if (focus) {
+                const panel = document.querySelector('[data-login-panel="' + valid + '"]');
+                const target = panel && Array.from(panel.querySelectorAll("input:not([type=hidden])")).find((input) => !input.value);
+                (target || panel?.querySelector("button"))?.focus();
+            }
+        };
+        let initial = loginMethods.getAttribute("data-initial") || "";
+        const serverChose = document.querySelector(".login-alert") !== null;
+        if (!serverChose) {
+            try { initial = localStorage.getItem(storageKey) || initial; } catch (_) { /* storage unavailable */ }
+        }
+        selectMethod(initial, true);
+        loginMethods.addEventListener("click", (event) => {
+            const button = event.target.closest("[data-login-method]");
+            if (button) {
+                selectMethod(button.getAttribute("data-login-method"), true);
+            }
+        });
+    }
+
+    document.querySelectorAll("[data-login-code]").forEach((input) => {
+        input.addEventListener("input", () => {
+            const digits = input.value.replace(/\D/g, "").slice(0, 6);
+            input.value = digits;
+            if (digits.length === 6 && input.form && input.form.querySelector('[name="password"]')?.value !== "") {
+                input.form.requestSubmit();
+            }
+        });
+    });
+
     const passkeyLoginButton = document.getElementById("passkey-login-button");
-    const passwordFallbackForm = document.getElementById("password-fallback-form");
     const passkeyLoginError = document.getElementById("passkey-login-error");
     const passkeyLoginStatus = document.getElementById("passkey-login-status");
-    const setPasskeyLoading = (isLoading) => {
+    const setPasskeyState = (isLoading, message) => {
         if (passkeyLoginButton) {
             passkeyLoginButton.disabled = isLoading;
-            const defaultLabel = passkeyLoginButton.getAttribute("data-default-label") || "Sign in with passkey";
-            passkeyLoginButton.innerHTML = isLoading
-                ? '<i class="bi bi-hourglass-split"></i> Waiting for passkey...'
-                : '<i class="bi bi-key"></i> ' + defaultLabel;
         }
         if (passkeyLoginStatus) {
-            passkeyLoginStatus.style.display = isLoading ? "flex" : "none";
-        }
-    };
-    const showPasswordFallback = (message) => {
-        setPasskeyLoading(false);
-        if (passwordFallbackForm) {
-            passwordFallbackForm.style.display = "";
+            passkeyLoginStatus.hidden = !isLoading;
         }
         if (passkeyLoginError) {
-            if (message) {
-                passkeyLoginError.textContent = message;
-                passkeyLoginError.style.display = "block";
-            } else {
-                passkeyLoginError.style.display = "none";
-            }
+            passkeyLoginError.textContent = message || "";
+            passkeyLoginError.hidden = !message;
         }
     };
 
     const tryPasskeyLogin = async () => {
-        const usernameInput = document.getElementById("login-username");
-        const username = (usernameInput?.value || "").trim();
-        if (!username) {
-            return;
-        }
         if (!window.PublicKeyCredential) {
-            showPasswordFallback("This device or browser does not support passkeys. Use your password instead.");
+            setPasskeyState(false, "This browser does not support passkeys. Use the Password tab instead.");
             return;
         }
-        setPasskeyLoading(true);
+        const username = (document.getElementById("passkey-username")?.value || "").trim();
+        setPasskeyState(true, "");
         let beginPayload;
         try {
             const beginResponse = await fetch("/login/passkey/begin", {
@@ -276,11 +214,11 @@ document.addEventListener("DOMContentLoaded", () => {
             });
             beginPayload = await beginResponse.json();
             if (!beginResponse.ok) {
-                showPasswordFallback(beginPayload.error || "Passkey sign-in is not available for this account.");
+                setPasskeyState(false, beginPayload.error || "Passkey sign-in is not available right now.");
                 return;
             }
-        } catch {
-            showPasswordFallback("Passkey sign-in could not be started. Use your password instead.");
+        } catch (_) {
+            setPasskeyState(false, "Passkey sign-in could not be started. Check your connection and try again.");
             return;
         }
 
@@ -289,12 +227,12 @@ document.addEventListener("DOMContentLoaded", () => {
             const publicKeyOptions = preparePublicKeyOptions(beginPayload.publicKey);
             publicKeyOptions.userVerification = "required";
             credential = await navigator.credentials.get({ publicKey: publicKeyOptions });
-        } catch {
-            showPasswordFallback("Passkey sign-in was cancelled or failed. Use your password instead.");
+        } catch (_) {
+            setPasskeyState(false, "Passkey sign-in was cancelled.");
             return;
         }
         if (!credential) {
-            showPasswordFallback("No passkey response was returned. Use your password instead.");
+            setPasskeyState(false, "No passkey was selected.");
             return;
         }
 
@@ -312,19 +250,16 @@ document.addEventListener("DOMContentLoaded", () => {
             });
             const finishPayload = await finishResponse.json();
             if (!finishResponse.ok) {
-                showPasswordFallback(finishPayload.error || "Passkey sign-in failed. Use your password instead.");
+                setPasskeyState(false, finishPayload.error || "Passkey sign-in failed.");
                 return;
             }
-            setPasskeyLoading(false);
             window.location.href = finishPayload.redirect || "/";
-        } catch {
-            showPasswordFallback("Passkey sign-in could not be completed. Use your password instead.");
+        } catch (_) {
+            setPasskeyState(false, "Passkey sign-in could not be completed. Try again.");
         }
     };
 
-    passkeyLoginButton?.addEventListener("click", async () => {
-        await tryPasskeyLogin();
-    });
+    passkeyLoginButton?.addEventListener("click", tryPasskeyLogin);
 
     const passkeyRegisterButton = document.getElementById("passkey-register-button");
     passkeyRegisterButton?.addEventListener("click", async () => {
@@ -381,7 +316,13 @@ document.addEventListener("DOMContentLoaded", () => {
         const toast = document.createElement('div');
         toast.className = 'psk-toast psk-toast-' + (type || 'info');
         const icon = type === 'success' ? '✓' : type === 'error' ? '✕' : 'ℹ';
-        toast.innerHTML = '<span class="psk-toast-icon">' + icon + '</span><span class="psk-toast-text">' + message + '</span>';
+        const iconNode = document.createElement('span');
+        iconNode.className = 'psk-toast-icon';
+        iconNode.textContent = icon;
+        const textNode = document.createElement('span');
+        textNode.className = 'psk-toast-text';
+        textNode.textContent = message;
+        toast.append(iconNode, textNode);
         toastHost.appendChild(toast);
         requestAnimationFrame(() => requestAnimationFrame(() => toast.classList.add('psk-toast-visible')));
         const dismiss = () => {
@@ -424,30 +365,9 @@ document.addEventListener("DOMContentLoaded", () => {
         }
     }
 
-    // Re-bind delete-site modal triggers after content swap
-    function bindDeleteSiteModal() {
-        document.querySelectorAll('.delete-site-trigger').forEach((trigger) => {
-            if (trigger._pskModalBound) return;
-            trigger._pskModalBound = true;
-            trigger.addEventListener('click', () => {
-                const g = (id) => document.getElementById(id);
-                const siteName = trigger.getAttribute('data-site-name') || 'site';
-                if (g('delete-site-title')) g('delete-site-title').textContent = 'Delete ' + siteName;
-                if (g('delete-site-name-input')) g('delete-site-name-input').value = siteName;
-                ['domain', 'mode', 'upstream', 'root', 'config'].forEach((key) => {
-                    const el = g('delete-site-' + key);
-                    if (el) el.textContent = trigger.getAttribute('data-site-' + key) || '-';
-                });
-                const form = g('delete-site-form');
-                if (form) { form.reset(); if (g('delete-site-name-input')) g('delete-site-name-input').value = siteName; }
-            });
-        });
-    }
-
     function afterSwap(main) {
         runScripts(main);
         applyVisuals(main);
-        bindDeleteSiteModal();
         document.dispatchEvent(new CustomEvent('psk:content-loaded', { bubbles: false }));
     }
 

@@ -116,6 +116,13 @@ func TestSubdomainDetailTabForAction(t *testing.T) {
 		{"enable_subdomain_tls", "settings"},
 		{"save_nginx_config", "settings"},
 		{"edit_subdomain_env", "settings"},
+		{"save_laravel_extra_writable_paths", "files"},
+		{"run_ssh_command", "ssh"},
+		{"create_cron_job", "settings"},
+		{"update_cron_job", "settings"},
+		{"delete_cron_job", "settings"},
+		{"clear_cron_log", "settings"},
+		{"rotate_cron_log", "settings"},
 		{"unknown", "overview"},
 		{"", "overview"},
 	}

@@ -429,8 +429,25 @@ type GitAuthManager interface {
 	StoreCredential(spec GitCredentialSpec) (string, error)
 }
 
+// PM2Process is one entry of `pm2 jlist`, reduced to what the panel shows.
+type PM2Process struct {
+	User        string  `json:"user"`
+	ID          int     `json:"id"`
+	Name        string  `json:"name"`
+	Status      string  `json:"status"`
+	PID         int     `json:"pid"`
+	CPU         float64 `json:"cpu"`
+	MemoryBytes int64   `json:"memory_bytes"`
+	Restarts    int     `json:"restarts"`
+	UptimeSince int64   `json:"uptime_since_ms"`
+	ExecMode    string  `json:"exec_mode"`
+	Cwd         string  `json:"cwd"`
+	NodeVersion string  `json:"node_version"`
+}
+
 type PM2Manager interface {
 	List(user string) (string, error)
+	Processes(user string) ([]PM2Process, error)
 	Restart(user string, processName string) (string, error)
 	Reload(user string, processName string) (string, error)
 	Start(user string, processName string) (string, error)

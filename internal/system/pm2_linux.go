@@ -22,6 +22,14 @@ func (linuxPM2Manager) List(user string) (string, error) {
 	return runPM2(user, "list", "--no-color")
 }
 
+func (linuxPM2Manager) Processes(user string) ([]PM2Process, error) {
+	output, err := runPM2(user, "jlist")
+	if err != nil {
+		return nil, err
+	}
+	return ParsePM2JList(user, output)
+}
+
 func (linuxPM2Manager) Restart(user string, processName string) (string, error) {
 	return runPM2WithProcess(user, "restart", processName)
 }

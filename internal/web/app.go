@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/kaganyegin/server-side-control/internal/auth"
@@ -26,6 +27,7 @@ type App struct {
 	logger             *slog.Logger
 	store              *store.Store
 	metrics            system.MetricsCollector
+	live               *system.LiveSampler
 	users              system.UserManager
 	databases          system.DatabaseManager
 	nginx              system.NginxManager
@@ -41,12 +43,16 @@ type App struct {
 	dns                system.DNSManager
 	helper             *system.HelperClient
 	auth               auth.Authenticator
+	adminAuth          *auth.AdminAuthenticator
 	sessions           *auth.SessionManager
 	pendingLogins      *auth.PendingLoginManager
 	webauthnChallenges *auth.WebAuthnChallengeManager
 	loginRateLimiter   *auth.LoginRateLimiter
 	router             *http.ServeMux
 	staticFS           http.Handler
+	cache              *readCache
+	templates          sync.Map
+	assetVersion       string
 }
 
 type NavItem struct {
@@ -83,14 +89,10 @@ type PHPExtensionPresetView struct {
 	Extensions  []string
 }
 
-type DashboardPM2Entry struct {
-	User     string
-	ListText string
-}
-
 type TemplateData struct {
 	Title                             string
 	CurrentPath                       string
+	AssetVersion                      string
 	AppName                           string
 	DatabaseStatus                    string
 	BootstrapUser                     string
@@ -106,6 +108,7 @@ type TemplateData struct {
 	LoginPasswordVisible              bool
 	TOTPCode                          string
 	TOTPEnabled                       bool
+	PasswordManagedByPanel            bool
 	TOTPSetupPending                  bool
 	TOTPSetupSecret                   string
 	TOTPProvisioningURI               string
@@ -290,6 +293,7 @@ type TemplateData struct {
 	SiteRuntimeCommands               []domain.SiteRuntimeCommand
 	SubdomainRuntimeCommands          []domain.SiteRuntimeCommand
 	SiteSubdomains                    []domain.SiteSubdomain
+	SiteSubdomainCounts               map[int64]int
 	SubdomainLabel                    string
 	SubdomainMode                     string
 	SubdomainDirectoryName            string
@@ -347,6 +351,9 @@ type TemplateData struct {
 	NginxConfigContent                string
 	NginxConfigNotice                 string
 	EnvFileContent                    string
+	EnvFilePath                       string
+	EnvFileNotice                     string
+	SubdomainRootWarning              string
 	EcosystemPort                     string
 	PortProxies                       []PortProxy
 	PortBackendPorts                  []PortUsage
@@ -358,52 +365,57 @@ type TemplateData struct {
 	Alerts                            []string
 	Nav                               []NavItem
 	Now                               time.Time
-	DashboardPM2Entries               []DashboardPM2Entry
 	DashboardMemPct                   int
 	DashboardDiskPct                  int
 }
 
-func New(cfg config.Config, logger *slog.Logger, dataStore *store.Store, metrics system.MetricsCollector, authenticator auth.Authenticator, sessions *auth.SessionManager) (*App, error) {
+func New(cfg config.Config, logger *slog.Logger, dataStore *store.Store, metrics system.MetricsCollector, authenticator auth.Authenticator, adminAuth *auth.AdminAuthenticator, sessions *auth.SessionManager) (*App, error) {
 	staticRoot, err := fs.Sub(assets, "static")
 	if err != nil {
 		return nil, err
 	}
 	helperClient := system.NewHelperClient(cfg.HelperBinary)
+	cache := newReadCache()
 
 	app := &App{
 		cfg:                cfg,
 		logger:             logger,
 		store:              dataStore,
-		metrics:            metrics,
-		users:              system.NewHelperUserManager(helperClient),
+		metrics:            cachedMetricsCollector{MetricsCollector: metrics, cache: cache},
+		live:               system.NewLiveSampler(liveSampleInterval, liveSampleCapacity),
+		users:              cachedUserManager{UserManager: system.NewHelperUserManager(helperClient), cache: cache},
 		databases:          system.NewHelperDatabaseManager(helperClient),
 		nginx:              system.NewHelperNginxManager(helperClient),
-		deploys:            system.NewHelperDeployManager(helperClient),
-		runtime:            system.NewHelperRuntimeManager(helperClient),
-		gitAuth:            system.NewHelperGitAuthManager(helperClient),
-		pm2:                system.NewHelperPM2Manager(helperClient),
-		php:                system.NewHelperPHPManager(helperClient),
+		deploys:            cachedDeployManager{DeployManager: system.NewHelperDeployManager(helperClient), cache: cache},
+		runtime:            cachedRuntimeManager{RuntimeManager: system.NewHelperRuntimeManager(helperClient), cache: cache},
+		gitAuth:            cachedGitAuthManager{GitAuthManager: system.NewHelperGitAuthManager(helperClient), cache: cache},
+		pm2:                cachedPM2Manager{PM2Manager: system.NewHelperPM2Manager(helperClient), cache: cache},
+		php:                cachedPHPManager{PHPManager: system.NewHelperPHPManager(helperClient), cache: cache},
 		redis:              system.NewHelperRedisManager(helperClient),
 		supervisor:         system.NewHelperSupervisorManager(helperClient),
 		sshAccounts:        system.NewHelperSSHAccountManager(helperClient),
 		firewall:           system.NewHelperFirewallManager(helperClient),
-		dns:                system.NewRoute53DNSManager(cfg.AWSAccessKeyID, cfg.AWSSecretAccessKey),
+		dns:                cachedDNSManager{DNSManager: system.NewRoute53DNSManager(cfg.AWSAccessKeyID, cfg.AWSSecretAccessKey), cache: cache},
 		helper:             helperClient,
 		auth:               authenticator,
+		adminAuth:          adminAuth,
 		sessions:           sessions,
 		pendingLogins:      auth.NewPendingLoginManager(5 * time.Minute),
 		webauthnChallenges: auth.NewWebAuthnChallengeManager(5 * time.Minute),
 		loginRateLimiter:   auth.NewLoginRateLimiter(10, 10*time.Minute, 15*time.Minute),
 		router:             http.NewServeMux(),
 		staticFS:           http.StripPrefix("/static/", http.FileServer(http.FS(staticRoot))),
+		cache:              cache,
+		assetVersion:       staticAssetVersion(staticRoot),
 	}
 
+	app.live.Start()
 	app.registerRoutes()
 	return app, nil
 }
 
 func (a *App) Handler() http.Handler {
-	return a.loggingMiddleware(a.securityHeadersMiddleware(a.sessionMiddleware(a.router)))
+	return a.loggingMiddleware(a.securityHeadersMiddleware(a.sessionMiddleware(a.cacheInvalidationMiddleware(a.router))))
 }
 
 // StartBackgroundTasks starts background maintenance goroutines that run until ctx is done.
@@ -451,7 +463,8 @@ func (a *App) startSiteBackupScheduler(ctx context.Context) {
 }
 
 func (a *App) registerRoutes() {
-	a.router.Handle("/static/", a.staticFS)
+	a.router.Handle("/static/", a.staticCacheHeaders(a.staticFS))
+	a.router.HandleFunc("/favicon.ico", a.handleFavicon)
 	a.router.HandleFunc("/healthz", a.handleHealthz)
 	a.router.HandleFunc("/login", a.handleLogin)
 	a.router.HandleFunc("/login/passkey/begin", a.handlePasskeyLoginBegin)
@@ -459,6 +472,8 @@ func (a *App) registerRoutes() {
 	a.router.HandleFunc("/logout", a.handleLogout)
 	a.router.HandleFunc("/", a.handleDashboard)
 	a.router.HandleFunc("/dashboard/section", a.handleDashboardSection)
+	a.router.HandleFunc("/dashboard/live", a.handleDashboardLive)
+	a.router.HandleFunc("/dashboard/pm2", a.handleDashboardPM2)
 	a.router.HandleFunc("/users", a.handleUsers)
 	a.router.HandleFunc("/users/stream", a.handleUsersStream)
 	a.router.HandleFunc("/databases", a.handleDatabases)
@@ -535,7 +550,7 @@ func (a *App) render(ctx context.Context, w http.ResponseWriter, currentPath str
 		}
 	}
 
-	tmpl, err := parseTemplatesWithFuncs(templateFilesForPage(page))
+	tmpl, err := a.pageTemplate(page)
 	if err != nil {
 		a.logger.Error("parse template", "page", page, "error", err)
 		http.Error(w, "template error", http.StatusInternalServerError)
@@ -543,6 +558,7 @@ func (a *App) render(ctx context.Context, w http.ResponseWriter, currentPath str
 	}
 
 	data.CurrentPath = currentPath
+	data.AssetVersion = a.assetVersion
 	data.AppName = a.cfg.AppName
 	data.BootstrapUser = a.cfg.BootstrapUser
 	data.Nav = a.nav()
@@ -587,7 +603,7 @@ func (a *App) renderNamedTemplate(ctx context.Context, w http.ResponseWriter, pa
 		return
 	}
 
-	tmpl, err := parseTemplatesWithFuncs(templateFilesForPage(page))
+	tmpl, err := a.pageTemplate(page)
 	if err != nil {
 		a.logger.Error("parse named template", "page", page, "name", name, "error", err)
 		http.Error(w, "template error", http.StatusInternalServerError)
@@ -606,6 +622,20 @@ func (a *App) renderNamedTemplate(ctx context.Context, w http.ResponseWriter, pa
 		a.logger.Error("render named template", "page", page, "name", name, "error", err)
 		http.Error(w, "render error", http.StatusInternalServerError)
 	}
+}
+
+// pageTemplate parses a page's templates once; they are embedded in the
+// binary and cannot change while it runs.
+func (a *App) pageTemplate(page string) (*template.Template, error) {
+	if cached, ok := a.templates.Load(page); ok {
+		return cached.(*template.Template), nil
+	}
+	tmpl, err := parseTemplatesWithFuncs(templateFilesForPage(page))
+	if err != nil {
+		return nil, err
+	}
+	a.templates.Store(page, tmpl)
+	return tmpl, nil
 }
 
 func templateFilesForPage(page string) []string {

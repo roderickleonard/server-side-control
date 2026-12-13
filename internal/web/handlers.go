@@ -20,6 +20,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -36,20 +37,44 @@ func (a *App) handleHealthz(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write([]byte("ok\n"))
 }
 
+// Login methods shown as tabs on the sign-in page.
+const (
+	loginMethodPassword = "password"
+	loginMethodPasskey  = "passkey"
+	loginMethodTOTP     = "totp"
+)
+
+func normalizeLoginMethod(value string) string {
+	switch strings.TrimSpace(value) {
+	case loginMethodPasskey:
+		return loginMethodPasskey
+	case loginMethodTOTP:
+		return loginMethodTOTP
+	default:
+		return loginMethodPassword
+	}
+}
+
+func (a *App) renderLogin(w http.ResponseWriter, r *http.Request, data TemplateData) {
+	data.Title = "Login"
+	data.LoginStage = normalizeLoginMethod(data.LoginStage)
+	a.render(r.Context(), w, "/login", "login.html", data)
+}
+
 func (a *App) handleLogin(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet {
 		if _, err := a.currentSession(r); err == nil {
 			http.Redirect(w, r, "/", http.StatusSeeOther)
 			return
 		}
-		data := TemplateData{Title: "Login", LoginStage: "username"}
+		data := TemplateData{LoginStage: r.URL.Query().Get("method")}
 		if pendingLogin, err := a.currentPendingLogin(r); err == nil {
 			data.LoginRequiresTOTP = true
 			data.LoginUsername = pendingLogin.Identity.Username
 		} else {
 			a.clearPendingLoginCookie(w)
 		}
-		a.render(r.Context(), w, r.URL.Path, "login.html", data)
+		a.renderLogin(w, r, data)
 		return
 	}
 
@@ -58,187 +83,169 @@ func (a *App) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Rate limit all POST login attempts by client IP
 	clientIP := a.clientAddress(r)
 	if err := a.loginRateLimiter.Check(clientIP, ""); err != nil {
-		a.render(r.Context(), w, r.URL.Path, "login.html", TemplateData{
-			Title:        "Login",
-			LoginStage:   "username",
-			RequestError: "Too many login attempts. Please wait before trying again.",
-		})
+		a.renderLogin(w, r, TemplateData{RequestError: "Too many login attempts. Please wait before trying again."})
 		return
 	}
-
 	if err := r.ParseForm(); err != nil {
-		a.render(r.Context(), w, r.URL.Path, "login.html", TemplateData{
-			Title:        "Login",
-			LoginStage:   "username",
-			RequestError: "The submitted form could not be parsed.",
-		})
+		a.renderLogin(w, r, TemplateData{RequestError: "The submitted form could not be parsed."})
 		return
 	}
 
 	if r.FormValue("login_action") == "verify_totp" {
-		pendingLogin, err := a.currentPendingLogin(r)
-		if err != nil {
-			a.clearPendingLoginCookie(w)
-			a.render(r.Context(), w, r.URL.Path, "login.html", TemplateData{
-				Title:        "Login",
-				RequestError: "Two-step verification step expired. Sign in again.",
-			})
-			return
-		}
-
-		data := TemplateData{
-			Title:             "Login",
-			LoginRequiresTOTP: true,
-			LoginUsername:     pendingLogin.Identity.Username,
-			LoginStage:        "totp",
-			TOTPCode:          strings.TrimSpace(r.FormValue("totp_code")),
-			RecoveryCode:      strings.TrimSpace(r.FormValue("recovery_code")),
-		}
-		security, securityErr := a.store.GetPanelUserSecurity(r.Context(), pendingLogin.Identity.Username)
-		if securityErr != nil {
-			data.RequestError = "Two-step verification status could not be checked: " + securityErr.Error()
-			a.render(r.Context(), w, r.URL.Path, "login.html", data)
-			return
-		}
-		if !security.TOTPEnabled || strings.TrimSpace(security.TOTPSecret) == "" {
-			a.pendingLogins.Delete(r.Context(), pendingLogin.ID)
-			a.clearPendingLoginCookie(w)
-			data.LoginRequiresTOTP = false
-			data.LoginStage = "username"
-			data.LoginUsername = ""
-			data.TOTPCode = ""
-			data.RequestError = "Two-step verification is no longer enabled for this account. Sign in again."
-			a.render(r.Context(), w, r.URL.Path, "login.html", data)
-			return
-		}
-		verifiedWithRecoveryCode := false
-		if data.RecoveryCode != "" {
-			recoveryHash := auth.HashRecoveryCode(data.RecoveryCode)
-			remainingHashes := make([]string, 0, len(security.RecoveryCodes))
-			matched := false
-			for _, storedHash := range security.RecoveryCodes {
-				if !matched && subtle.ConstantTimeCompare([]byte(strings.TrimSpace(storedHash)), []byte(recoveryHash)) == 1 {
-					matched = true
-					continue
-				}
-				remainingHashes = append(remainingHashes, storedHash)
-			}
-			if !matched {
-				a.recordAudit(r.Context(), "auth.login.recovery", pendingLogin.Identity.Username, "failure", map[string]any{"provider": pendingLogin.Identity.AuthProvider})
-				a.loginRateLimiter.RecordFailure(clientIP, pendingLogin.Identity.Username)
-				data.RequestError = "Recovery code is invalid."
-				a.render(r.Context(), w, r.URL.Path, "login.html", data)
-				return
-			}
-			if err := a.store.SavePanelUserRecoveryCodes(r.Context(), pendingLogin.Identity.Username, remainingHashes); err != nil {
-				data.RequestError = "Recovery code state could not be updated: " + err.Error()
-				a.render(r.Context(), w, r.URL.Path, "login.html", data)
-				return
-			}
-			verifiedWithRecoveryCode = true
-		} else if !auth.ValidateTOTP(security.TOTPSecret, data.TOTPCode, time.Now()) {
-			a.recordAudit(r.Context(), "auth.login.2fa", pendingLogin.Identity.Username, "failure", map[string]any{"provider": pendingLogin.Identity.AuthProvider})
-			a.loginRateLimiter.RecordFailure(clientIP, pendingLogin.Identity.Username)
-			data.RequestError = "Verification code is invalid."
-			a.render(r.Context(), w, r.URL.Path, "login.html", data)
-			return
-		}
-
-		session, err := a.sessions.Create(r.Context(), pendingLogin.Identity, a.clientAddress(r))
-		if err != nil {
-			http.Error(w, "session error", http.StatusInternalServerError)
-			return
-		}
-		a.loginRateLimiter.RecordSuccess(clientIP, pendingLogin.Identity.Username)
-		_ = a.store.TouchPanelUserLastLogin(r.Context(), pendingLogin.Identity.Username)
-		a.pendingLogins.Delete(r.Context(), pendingLogin.ID)
-		a.clearPendingLoginCookie(w)
-		ctx := auth.ContextWithIdentity(r.Context(), pendingLogin.Identity)
-		provider := pendingLogin.Identity.AuthProvider + "+totp"
-		if verifiedWithRecoveryCode {
-			provider = pendingLogin.Identity.AuthProvider + "+recovery"
-		}
-		a.recordAudit(ctx, "auth.login", pendingLogin.Identity.Username, "success", map[string]any{"provider": provider})
-		a.setSessionCookie(w, r, session)
-		http.Redirect(w, r, "/", http.StatusSeeOther)
+		a.handlePendingTOTPLogin(w, r, clientIP)
 		return
 	}
 
+	method := normalizeLoginMethod(r.FormValue("login_method"))
 	username := strings.TrimSpace(r.FormValue("username"))
-	loginAction := strings.TrimSpace(r.FormValue("login_action"))
-	if username == "" {
-		a.render(r.Context(), w, r.URL.Path, "login.html", TemplateData{
-			Title:        "Login",
-			LoginStage:   "username",
-			RequestError: "Username is required.",
-		})
-		return
-	}
-	if loginAction == "choose_username" || (loginAction == "" && strings.TrimSpace(r.FormValue("password")) == "") {
-		passkeys, err := a.store.ListPanelUserPasskeys(r.Context(), username)
-		if err != nil {
-			a.render(r.Context(), w, r.URL.Path, "login.html", TemplateData{
-				Title:                "Login",
-				LoginStage:           "passkey",
-				LoginUsername:        username,
-				LoginPasswordVisible: true,
-				RequestError:         "Sign-in method could not be prepared. Continue with your password.",
-			})
-			return
-		}
-		data := TemplateData{
-			Title:                 "Login",
-			LoginStage:            "passkey",
-			LoginUsername:         username,
-			LoginPasswordVisible:  true,
-			LoginPasskeyAvailable: len(passkeys) > 0,
-			LoginPasskeyAutostart: false,
-		}
-		if len(passkeys) > 0 {
-			data.SuccessMessage = "Choose how you want to continue. Passkey sign-in opens directly, or you can continue with your password."
-		}
-		a.render(r.Context(), w, r.URL.Path, "login.html", data)
-		return
-	}
 	password := r.FormValue("password")
+	code := strings.TrimSpace(r.FormValue("totp_code"))
+	recoveryCode := strings.TrimSpace(r.FormValue("recovery_code"))
+	retry := TemplateData{LoginStage: method, LoginUsername: username}
+	if username == "" || password == "" {
+		retry.RequestError = "Enter your username and password."
+		a.renderLogin(w, r, retry)
+		return
+	}
+	if method == loginMethodTOTP && code == "" && recoveryCode == "" {
+		retry.RequestError = "Enter the 6-digit code from your authenticator app."
+		a.renderLogin(w, r, retry)
+		return
+	}
+	if err := a.loginRateLimiter.Check(clientIP, username); err != nil {
+		retry.RequestError = "Too many login attempts. Please wait before trying again."
+		a.renderLogin(w, r, retry)
+		return
+	}
+
 	identity, err := a.auth.Authenticate(r.Context(), username, password)
 	if err != nil {
-		a.recordAudit(r.Context(), "auth.login", username, "failure", map[string]any{"provider": "login-form"})
+		a.recordAudit(r.Context(), "auth.login", username, "failure", map[string]any{"provider": "login-form", "method": method})
 		a.loginRateLimiter.RecordFailure(clientIP, username)
-		message := "Invalid username or password."
+		retry.RequestError = "Invalid username or password."
 		if errors.Is(err, auth.ErrUnsupported) {
-			message = "PAM authentication is not available on this host. Use the bootstrap account until the Ubuntu target environment is ready."
+			retry.RequestError = "PAM authentication is not available on this host. Use the admin account."
+		} else if !errors.Is(err, auth.ErrInvalidCredentials) {
+			a.logger.Error("login backend error", "error", err)
+			retry.RequestError = "Sign-in is temporarily unavailable. Try again in a moment."
 		}
-		a.render(r.Context(), w, r.URL.Path, "login.html", TemplateData{
-			Title:                "Login",
-			LoginStage:           "password",
-			LoginUsername:        username,
-			LoginPasswordVisible: true,
-			RequestError:         message,
-		})
+		a.renderLogin(w, r, retry)
 		return
 	}
 
-	if a.beginSecondFactorLogin(w, r, *identity, "Password accepted. Enter the 6-digit verification code from Apple Passwords or another authenticator app.") {
-		return
+	security := store.PanelUserSecurity{LinuxUser: identity.Username}
+	if a.store != nil {
+		security, err = a.store.GetPanelUserSecurity(r.Context(), identity.Username)
+		if err != nil {
+			retry.RequestError = "Two-step verification status could not be checked. Try again."
+			a.renderLogin(w, r, retry)
+			return
+		}
 	}
-
-	session, err := a.sessions.Create(r.Context(), *identity, a.clientAddress(r))
-	if err != nil {
-		http.Error(w, "session error", http.StatusInternalServerError)
-		return
+	totpEnabled := security.TOTPEnabled && strings.TrimSpace(security.TOTPSecret) != ""
+	provider := identity.AuthProvider
+	if totpEnabled {
+		if method != loginMethodTOTP {
+			// Password was right but this account also needs a code: ask for it
+			// without making the user type the password again.
+			if a.beginSecondFactorLogin(w, r, *identity, "Password accepted. This account uses two-step verification: enter your 6-digit code.") {
+				return
+			}
+		}
+		usedRecovery, factorErr := a.verifySecondFactor(r.Context(), security, code, recoveryCode)
+		if factorErr != "" {
+			a.recordAudit(r.Context(), "auth.login.2fa", identity.Username, "failure", map[string]any{"provider": identity.AuthProvider})
+			a.loginRateLimiter.RecordFailure(clientIP, identity.Username)
+			retry.RequestError = factorErr
+			a.renderLogin(w, r, retry)
+			return
+		}
+		provider += "+totp"
+		if usedRecovery {
+			provider = identity.AuthProvider + "+recovery"
+		}
 	}
 
 	a.loginRateLimiter.RecordSuccess(clientIP, identity.Username)
-	_ = a.store.TouchPanelUserLastLogin(r.Context(), identity.Username)
-	a.clearPendingLoginCookie(w)
-	ctx := auth.ContextWithIdentity(r.Context(), *identity)
-	a.recordAudit(ctx, "auth.login", identity.Username, "success", map[string]any{"provider": identity.AuthProvider})
-	a.setSessionCookie(w, r, session)
+	if !a.completeAuthenticatedLogin(w, r, *identity, provider) {
+		return
+	}
 	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+// handlePendingTOTPLogin finishes a sign-in whose password step already passed.
+func (a *App) handlePendingTOTPLogin(w http.ResponseWriter, r *http.Request, clientIP string) {
+	pendingLogin, err := a.currentPendingLogin(r)
+	if err != nil {
+		a.clearPendingLoginCookie(w)
+		a.renderLogin(w, r, TemplateData{RequestError: "The verification step expired. Sign in again."})
+		return
+	}
+	data := TemplateData{
+		LoginRequiresTOTP: true,
+		LoginUsername:     pendingLogin.Identity.Username,
+	}
+	security, err := a.store.GetPanelUserSecurity(r.Context(), pendingLogin.Identity.Username)
+	if err != nil {
+		data.RequestError = "Two-step verification status could not be checked. Try again."
+		a.renderLogin(w, r, data)
+		return
+	}
+	if !security.TOTPEnabled || strings.TrimSpace(security.TOTPSecret) == "" {
+		a.pendingLogins.Delete(r.Context(), pendingLogin.ID)
+		a.clearPendingLoginCookie(w)
+		a.renderLogin(w, r, TemplateData{RequestError: "Two-step verification is no longer enabled for this account. Sign in again."})
+		return
+	}
+	usedRecovery, factorErr := a.verifySecondFactor(r.Context(), security, strings.TrimSpace(r.FormValue("totp_code")), strings.TrimSpace(r.FormValue("recovery_code")))
+	if factorErr != "" {
+		a.recordAudit(r.Context(), "auth.login.2fa", pendingLogin.Identity.Username, "failure", map[string]any{"provider": pendingLogin.Identity.AuthProvider})
+		a.loginRateLimiter.RecordFailure(clientIP, pendingLogin.Identity.Username)
+		data.RequestError = factorErr
+		a.renderLogin(w, r, data)
+		return
+	}
+	provider := pendingLogin.Identity.AuthProvider + "+totp"
+	if usedRecovery {
+		provider = pendingLogin.Identity.AuthProvider + "+recovery"
+	}
+	a.loginRateLimiter.RecordSuccess(clientIP, pendingLogin.Identity.Username)
+	a.pendingLogins.Delete(r.Context(), pendingLogin.ID)
+	if !a.completeAuthenticatedLogin(w, r, pendingLogin.Identity, provider) {
+		return
+	}
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+// verifySecondFactor checks a TOTP code, or consumes a recovery code when one
+// is given. It returns a user-facing error message, or "" on success.
+func (a *App) verifySecondFactor(ctx context.Context, security store.PanelUserSecurity, code string, recoveryCode string) (bool, string) {
+	if recoveryCode != "" {
+		recoveryHash := auth.HashRecoveryCode(recoveryCode)
+		remaining := make([]string, 0, len(security.RecoveryCodes))
+		matched := false
+		for _, storedHash := range security.RecoveryCodes {
+			if !matched && subtle.ConstantTimeCompare([]byte(strings.TrimSpace(storedHash)), []byte(recoveryHash)) == 1 {
+				matched = true
+				continue
+			}
+			remaining = append(remaining, storedHash)
+		}
+		if !matched {
+			return false, "Recovery code is invalid."
+		}
+		if err := a.store.SavePanelUserRecoveryCodes(ctx, security.LinuxUser, remaining); err != nil {
+			return false, "Recovery code could not be used right now. Try again."
+		}
+		return true, ""
+	}
+	code = strings.ReplaceAll(code, " ", "")
+	if !auth.ValidateTOTP(security.TOTPSecret, code, time.Now()) {
+		return false, "Verification code is invalid or expired."
+	}
+	return false, ""
 }
 
 func (a *App) handleLogout(w http.ResponseWriter, r *http.Request) {
@@ -255,6 +262,10 @@ func (a *App) handleLogout(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) handleDashboard(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path != "/" {
+		http.NotFound(w, r)
+		return
+	}
 	snapshot := a.metrics.Snapshot()
 	alerts := append([]string{}, snapshot.Alerts...)
 	if a.store == nil {
@@ -274,8 +285,6 @@ func (a *App) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	// Recent deploy releases
 	recentDeploys := a.dashboardRecentDeploys(r.Context())
 
-	// PM2 processes from all managed site linux users
-	pm2Entries := a.dashboardPM2Entries(r)
 	sites := a.listManagedSites(r)
 
 	a.render(r.Context(), w, r.URL.Path, "dashboard.html", TemplateData{
@@ -285,7 +294,6 @@ func (a *App) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		Alerts:              alerts,
 		ManagedSites:        sites,
 		DeploymentReleases:  recentDeploys,
-		DashboardPM2Entries: pm2Entries,
 		DashboardMemPct:     memPct,
 		DashboardDiskPct:    diskPct,
 	})
@@ -306,9 +314,6 @@ func (a *App) handleDashboardSection(w http.ResponseWriter, r *http.Request) {
 	case "top-processes":
 		data.Metrics = a.metrics.Snapshot()
 		a.renderNamedTemplate(r.Context(), w, "dashboard.html", "dashboard-top-processes", data)
-	case "pm2-processes":
-		data.DashboardPM2Entries = a.dashboardPM2Entries(r)
-		a.renderNamedTemplate(r.Context(), w, "dashboard.html", "dashboard-pm2-processes", data)
 	default:
 		http.Error(w, "unknown dashboard section", http.StatusBadRequest)
 	}
@@ -322,23 +327,6 @@ func (a *App) dashboardRecentDeploys(ctx context.Context) []domain.DeploymentRel
 		return releases
 	}
 	return nil
-}
-
-func (a *App) dashboardPM2Entries(r *http.Request) []DashboardPM2Entry {
-	sites := a.listManagedSites(r)
-	seen := make(map[string]bool)
-	entries := make([]DashboardPM2Entry, 0)
-	for _, site := range sites {
-		user := strings.TrimSpace(site.OwnerLinuxUser)
-		if user == "" || seen[user] {
-			continue
-		}
-		seen[user] = true
-		if listText, err := a.pm2.List(user); err == nil && strings.TrimSpace(listText) != "" {
-			entries = append(entries, DashboardPM2Entry{User: user, ListText: strings.TrimSpace(listText)})
-		}
-	}
-	return entries
 }
 
 func (a *App) handleSettings(w http.ResponseWriter, r *http.Request) {
@@ -366,6 +354,7 @@ func (a *App) handleSettings(w http.ResponseWriter, r *http.Request) {
 		AWSConfigured:        a.dns.Configured(),
 	}
 	data.PanelDomain = panelDomainFromBaseURL(a.cfg.BaseURL)
+	data.PasswordManagedByPanel = a.adminAuth != nil && identity.Username == a.adminAuth.Username()
 	data.PanelProxyConfigPath = filepath.Join(a.cfg.NginxAvailableDir, "server-side-control-panel.conf")
 	if _, err := a.helper.Call(r.Context(), "files.read_text", map[string]string{"path": data.PanelProxyConfigPath}, &data.PanelProxyConfig); err != nil {
 		data.PanelProxyConfig = ""
@@ -431,6 +420,12 @@ func (a *App) handleSettings(w http.ResponseWriter, r *http.Request) {
 	}
 
 	switch r.FormValue("settings_action") {
+	case "change_password":
+		if message, ok := a.changeCurrentUserPassword(r, identity); ok {
+			data.SuccessMessage = message
+		} else {
+			data.RequestError = message
+		}
 	case "start_totp_setup":
 		secret, err := auth.GenerateTOTPSecret()
 		if err != nil {
@@ -555,7 +550,7 @@ func (a *App) handleSettings(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		a.cfg = updatedCfg
-		a.dns = system.NewRoute53DNSManager(updatedCfg.AWSAccessKeyID, updatedCfg.AWSSecretAccessKey)
+		a.dns = cachedDNSManager{DNSManager: system.NewRoute53DNSManager(updatedCfg.AWSAccessKeyID, updatedCfg.AWSSecretAccessKey), cache: a.cache}
 		data.AWSConfigured = a.dns.Configured()
 		data.ResultPath = resultPath
 		data.SuccessMessage = "Panel settings saved. Restart the service if listen address changed."
@@ -638,13 +633,65 @@ func (a *App) handleSettings(w http.ResponseWriter, r *http.Request) {
 	a.render(r.Context(), w, r.URL.Path, "settings.html", data)
 }
 
+// changeCurrentUserPassword re-checks the current password, then stores the
+// new one: as a panel hash for the admin account, or as the Linux password for
+// PAM users. It returns a user-facing message and whether it succeeded.
+func (a *App) changeCurrentUserPassword(r *http.Request, identity auth.Identity) (string, bool) {
+	current := r.FormValue("current_password")
+	next := r.FormValue("new_password")
+	confirm := r.FormValue("confirm_password")
+	clientIP := a.clientAddress(r)
+	switch {
+	case current == "" || next == "":
+		return "Enter your current password and a new password.", false
+	case next != confirm:
+		return "The new passwords do not match.", false
+	case next == current:
+		return "Choose a password that is different from the current one.", false
+	}
+	if err := auth.ValidatePanelPassword(next); err != nil {
+		return "New password is too weak: use 12-72 characters with letters and numbers or symbols.", false
+	}
+	if err := a.loginRateLimiter.Check(clientIP, identity.Username); err != nil {
+		return "Too many attempts. Please wait before trying again.", false
+	}
+	if _, err := a.auth.Authenticate(r.Context(), identity.Username, current); err != nil {
+		a.loginRateLimiter.RecordFailure(clientIP, identity.Username)
+		a.recordAudit(r.Context(), "panel.password.change", identity.Username, "failure", map[string]any{"reason": "current password rejected"})
+		return "Current password is incorrect.", false
+	}
+	if a.adminAuth != nil && identity.Username == a.adminAuth.Username() {
+		if a.store == nil {
+			return "The panel database is required to store a new admin password.", false
+		}
+		hash, err := auth.HashPanelPassword(next)
+		if err != nil {
+			return "Password could not be prepared: " + err.Error(), false
+		}
+		if err := a.store.SetPanelUserPasswordHash(r.Context(), identity.Username, hash); err != nil {
+			a.logger.Error("save admin password", "error", err)
+			return "Password could not be saved. Try again.", false
+		}
+		a.recordAudit(r.Context(), "panel.password.change", identity.Username, "success", map[string]any{"target": "panel"})
+		return "Admin password changed. The installer password in panel.env no longer works.", true
+	}
+	if err := a.users.SetLinuxUserPassword(identity.Username, next); err != nil {
+		a.recordAudit(r.Context(), "panel.password.change", identity.Username, "failure", map[string]any{"target": "linux", "error": err.Error()})
+		return "Linux password could not be changed: " + err.Error(), false
+	}
+	a.recordAudit(r.Context(), "panel.password.change", identity.Username, "success", map[string]any{"target": "linux"})
+	return "Your Linux account password was changed.", true
+}
+
 func (a *App) completeAuthenticatedLogin(w http.ResponseWriter, r *http.Request, identity auth.Identity, provider string) bool {
 	session, err := a.sessions.Create(r.Context(), identity, a.clientAddress(r))
 	if err != nil {
 		http.Error(w, "session error", http.StatusInternalServerError)
 		return false
 	}
-	_ = a.store.TouchPanelUserLastLogin(r.Context(), identity.Username)
+	if a.store != nil {
+		_ = a.store.TouchPanelUserLastLogin(r.Context(), identity.Username)
+	}
 	a.clearPendingLoginCookie(w)
 	ctx := auth.ContextWithIdentity(r.Context(), identity)
 	a.recordAudit(ctx, "auth.login", identity.Username, "success", map[string]any{"provider": provider})
@@ -702,28 +749,36 @@ func (a *App) handlePasskeyLoginBegin(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid form data"})
 		return
 	}
+	if a.store == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Passkey sign-in needs the panel database."})
+		return
+	}
+	if err := a.loginRateLimiter.Check(a.clientAddress(r), ""); err != nil {
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "Too many login attempts. Please wait before trying again."})
+		return
+	}
+	// The username is optional: without it the browser offers every passkey it
+	// holds for this panel and the credential itself says who is signing in.
 	username := strings.TrimSpace(r.FormValue("username"))
-	if username == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "username is required"})
-		return
-	}
-	passkeys, err := a.store.ListPanelUserPasskeys(r.Context(), username)
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "passkeys could not be loaded"})
-		return
-	}
-	if len(passkeys) == 0 {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Passkey sign-in is not available. Use your password instead."})
-		return
+	allowCredentials := make([]map[string]string, 0)
+	if username != "" {
+		passkeys, err := a.store.ListPanelUserPasskeys(r.Context(), username)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "passkeys could not be loaded"})
+			return
+		}
+		if len(passkeys) == 0 {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "No passkey is registered for this username. Leave the field empty to pick one, or sign in with your password."})
+			return
+		}
+		for _, passkey := range passkeys {
+			allowCredentials = append(allowCredentials, map[string]string{"type": "public-key", "id": passkey.CredentialID})
+		}
 	}
 	challenge, err := a.webauthnChallenges.Create(r.Context(), username, "login", a.clientAddress(r))
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "passkey challenge could not be created"})
 		return
-	}
-	allowCredentials := make([]map[string]string, 0, len(passkeys))
-	for _, passkey := range passkeys {
-		allowCredentials = append(allowCredentials, map[string]string{"type": "public-key", "id": passkey.CredentialID})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"challenge_id": challenge.ID,
@@ -759,21 +814,22 @@ func (a *App) handlePasskeyLoginFinish(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	passkey, err := a.store.GetPanelUserPasskeyByCredentialID(r.Context(), payload.CredentialID)
-	if err != nil || passkey.LinuxUser != challenge.Username {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "passkey not found"})
+	if err != nil || (challenge.Username != "" && passkey.LinuxUser != challenge.Username) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "This passkey is not registered on this panel."})
 		return
 	}
 	rpID := strings.Split(a.requestHost(r), ":")[0]
 	signCount, err := auth.VerifyWebAuthnAssertion(passkey.PublicKeySPKI, rpID, payload.ClientDataJSON, payload.AuthenticatorData, payload.Signature, challenge.Challenge, a.requestOrigin(r))
 	if err != nil {
-		a.recordAudit(r.Context(), "auth.login.passkey", challenge.Username, "failure", map[string]any{"error": err.Error()})
+		a.recordAudit(r.Context(), "auth.login.passkey", passkey.LinuxUser, "failure", map[string]any{"error": err.Error()})
+		a.loginRateLimiter.RecordFailure(a.clientAddress(r), passkey.LinuxUser)
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "passkey verification failed"})
 		return
 	}
 	if signCount > passkey.SignCount {
 		_ = a.store.UpdatePanelUserPasskeySignCount(r.Context(), passkey.ID, signCount)
 	}
-	identity := auth.Identity{Username: challenge.Username, DisplayName: challenge.Username, AuthProvider: "passkey"}
+	identity := auth.Identity{Username: passkey.LinuxUser, DisplayName: passkey.LinuxUser, AuthProvider: "passkey"}
 	a.webauthnChallenges.Delete(r.Context(), challenge.ID)
 	if !a.completeAuthenticatedLogin(w, r, identity, "passkey") {
 		return
@@ -808,7 +864,7 @@ func (a *App) handlePasskeyRegisterBegin(w http.ResponseWriter, r *http.Request)
 			"rp":                     map[string]string{"name": a.cfg.AppName, "id": strings.Split(a.requestHost(r), ":")[0]},
 			"user":                   map[string]string{"id": auth.Base64URLEncode([]byte(identity.Username)), "name": identity.Username, "displayName": firstNonEmpty(identity.DisplayName, identity.Username)},
 			"pubKeyCredParams":       []map[string]any{{"type": "public-key", "alg": -7}},
-			"authenticatorSelection": map[string]string{"residentKey": "preferred", "userVerification": "preferred"},
+			"authenticatorSelection": map[string]any{"residentKey": "required", "requireResidentKey": true, "userVerification": "preferred"},
 			"excludeCredentials":     excludeCredentials,
 			"attestation":            "none",
 			"timeout":                60000,
@@ -908,9 +964,12 @@ func subdomainDetailTabForAction(action string) string {
 		return "deploy"
 	case "npm_install", "run_npm_script", "run_custom_command", "install_nvm", "install_node", "install_pm2", "install_composer", "start_pm2", "restart_pm2", "reload_pm2", "stop_pm2", "list_pm2", "show_pm2_logs", "save_runtime_command", "delete_runtime_command", "save_node_version":
 		return "runtime"
-	case "save_subdomain_file", "create_subdomain_file":
+	case "save_subdomain_file", "create_subdomain_file", "save_laravel_extra_writable_paths", "clear_root_contents", "fix_laravel_permissions":
 		return "files"
-	case "enable_subdomain_tls", "move_subdomain_root", "move_subdomain_root_preview", "save_laravel_extra_writable_paths", "save_nginx_config", "validate_nginx_config", "rollback_nginx_config", "edit_subdomain_env", "delete_subdomain":
+	case "run_ssh_command":
+		return "ssh"
+	case "enable_subdomain_tls", "move_subdomain_root", "move_subdomain_root_preview", "save_nginx_config", "validate_nginx_config", "rollback_nginx_config", "edit_subdomain_env", "delete_subdomain",
+		"create_cron_job", "update_cron_job", "delete_cron_job", "clear_cron_log", "rotate_cron_log":
 		return "settings"
 	default:
 		return "overview"
@@ -1595,6 +1654,96 @@ func buildSiteSubdomain(site domain.ManagedSite, baseDirectory string, label str
 	return record, spec, nil
 }
 
+// subdomainRootSafeToRemove returns the root directory a subdomain deletion
+// may remove, or "" to keep the files when that root overlaps the parent site
+// or another subdomain (or the overlap cannot be checked).
+func (a *App) subdomainRootSafeToRemove(ctx context.Context, site domain.ManagedSite, subdomain domain.SiteSubdomain) string {
+	if err := a.checkSubdomainRootAvailable(ctx, site, subdomain.ID, subdomain.RootDirectory); err != nil {
+		a.logger.Warn("keeping subdomain root on delete", "subdomain", subdomain.FullDomain, "root", subdomain.RootDirectory, "reason", err.Error())
+		return ""
+	}
+	return subdomain.RootDirectory
+}
+
+// readEnvFileForEditor loads a .env for the settings editor. A file the
+// helper refuses (a symlink, for example) comes back as a notice, so the empty
+// editor is not mistaken for an empty file.
+func (a *App) readEnvFileForEditor(ctx context.Context, path string) (string, string) {
+	var content string
+	if _, err := a.helper.Call(ctx, "files.read_env", map[string]string{"path": path}, &content); err != nil {
+		return "", ".env could not be read: " + err.Error()
+	}
+	return content, ""
+}
+
+// rootsOverlap reports whether one directory equals or contains the other.
+func rootsOverlap(a string, b string) bool {
+	a = filepath.Clean(strings.TrimSpace(a))
+	b = filepath.Clean(strings.TrimSpace(b))
+	if a == "." || b == "." || a == "" || b == "" {
+		return false
+	}
+	if a == b {
+		return true
+	}
+	sep := string(filepath.Separator)
+	return strings.HasPrefix(a, strings.TrimSuffix(b, sep)+sep) || strings.HasPrefix(b, strings.TrimSuffix(a, sep)+sep)
+}
+
+// subdomainRootConflict explains why root cannot be used by the subdomain
+// selfID: it must not equal, contain or sit inside the parent site's root or
+// another subdomain's root, or every file action would hit the wrong project.
+func subdomainRootConflict(site domain.ManagedSite, subdomains []domain.SiteSubdomain, selfID int64, root string) error {
+	root = strings.TrimSpace(root)
+	if root == "" || !filepath.IsAbs(root) {
+		return errors.New("Subdomain root directory must be an absolute path.")
+	}
+	if rootsOverlap(root, site.RootDirectory) {
+		return fmt.Errorf("Subdomain root %s overlaps the site root %s. Choose another directory name.", filepath.Clean(root), site.RootDirectory)
+	}
+	for _, other := range subdomains {
+		if other.ID == selfID {
+			continue
+		}
+		if rootsOverlap(root, other.RootDirectory) {
+			return fmt.Errorf("Subdomain root %s overlaps the root of %s. Choose another directory name.", filepath.Clean(root), other.FullDomain)
+		}
+	}
+	return nil
+}
+
+func (a *App) checkSubdomainRootAvailable(ctx context.Context, site domain.ManagedSite, selfID int64, root string) error {
+	var subdomains []domain.SiteSubdomain
+	if a.store != nil {
+		list, err := a.store.ListSiteSubdomains(ctx, site.ID)
+		if err != nil {
+			return errors.New("Could not load subdomains to check the root directory.")
+		}
+		subdomains = list
+	}
+	return subdomainRootConflict(site, subdomains, selfID, root)
+}
+
+// cronRunInRootFromForm reads the "run from root" checkbox. The form sends a
+// hidden 0 before the checkbox, so the box is on when any value is 1; with no
+// field at all it defaults to on.
+func cronRunInRootFromForm(r *http.Request) bool {
+	values := r.Form["cron_run_in_site_root"]
+	if len(values) == 0 {
+		return true
+	}
+	return slices.Contains(values, "1")
+}
+
+// cronEditIDForAction keeps the cron form in edit mode only while a job is
+// being updated; delete and log actions must not reopen it for editing.
+func cronEditIDForAction(action string, cronID string) string {
+	if action != "update_cron_job" {
+		return ""
+	}
+	return strings.TrimSpace(cronID)
+}
+
 func findSiteSubdomain(items []domain.SiteSubdomain, subdomainID int64) (domain.SiteSubdomain, bool) {
 	for _, item := range items {
 		if item.ID == subdomainID {
@@ -1648,6 +1797,10 @@ func (a *App) inspectSubdomainMovePreview(ctx context.Context, site domain.Manag
 	preview := subdomainMovePreview{
 		From: subdomain.RootDirectory,
 		To:   buildManagedSubdomainRootDirectory(site, a.cfg.SubdomainRootBaseDir, firstNonEmpty(directoryName, subdomain.Subdomain)),
+	}
+	if err := a.checkSubdomainRootAvailable(ctx, site, subdomain.ID, preview.To); err != nil {
+		preview.TargetState = err.Error()
+		return preview
 	}
 	status, inspectErr := a.deploys.Inspect(system.RepositoryInspectSpec{TargetDirectory: preview.To, RunAsUser: site.OwnerLinuxUser})
 	if inspectErr == nil {
@@ -2760,6 +2913,10 @@ func (a *App) handleMySQLLogs(w http.ResponseWriter, r *http.Request) {
 	a.render(r.Context(), w, r.URL.Path, "mysql_logs.html", data)
 }
 
+// siteWizardNodeVersions are the Node.js choices offered when creating a site;
+// nvm resolves each one to the newest matching release.
+var siteWizardNodeVersions = []string{"lts/*", "24", "22", "20", "18"}
+
 func (a *App) handleSites(w http.ResponseWriter, r *http.Request) {
 	users := a.listLinuxUsers()
 	sites := []domain.ManagedSite(nil)
@@ -2782,15 +2939,24 @@ func (a *App) handleSites(w http.ResponseWriter, r *http.Request) {
 		if sitesErr != nil {
 			requestError = "Managed site list could not be loaded: " + sitesErr.Error()
 		}
+		subdomainCounts := map[int64]int{}
+		if a.store != nil {
+			if counts, err := a.store.CountSubdomainsBySite(r.Context()); err == nil {
+				subdomainCounts = counts
+			}
+		}
 		a.render(r.Context(), w, r.URL.Path, "sites.html", TemplateData{
-			Title:          "Sites",
-			DatabaseStatus: a.databaseStatus(r.Context()),
-			Metrics:        a.metrics.Snapshot(),
-			LinuxUsers:     users,
-			ManagedSites:   sites,
-			PHPVersions:    versions,
-			UsedPorts:      usedPorts,
-			RequestError:   requestError,
+			Title:                  "Sites",
+			DatabaseStatus:         a.databaseStatus(r.Context()),
+			Metrics:                a.metrics.Snapshot(),
+			LinuxUsers:             users,
+			ManagedSites:           sites,
+			PHPVersions:            versions,
+			PHPInstallableVersions: filterOutInstalled(a.listPHPInstallableVersions(), versions),
+			NodeVersionOptions:     siteWizardNodeVersions,
+			UsedPorts:              usedPorts,
+			SiteSubdomainCounts:    subdomainCounts,
+			RequestError:           requestError,
 		})
 		return
 	}
@@ -3162,11 +3328,20 @@ func (a *App) handleSiteDetails(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	repositoryStatus, statusErr := a.deploys.Inspect(system.RepositoryInspectSpec{
-		TargetDirectory: site.RootDirectory,
-		RunAsUser:       site.OwnerLinuxUser,
+	var (
+		repositoryStatus system.RepositoryStatus
+		statusErr        error
+		runtimeStatus    system.RuntimeStatus
+		runtimeErr       error
+	)
+	runConcurrently(func() {
+		repositoryStatus, statusErr = a.deploys.Inspect(system.RepositoryInspectSpec{
+			TargetDirectory: site.RootDirectory,
+			RunAsUser:       site.OwnerLinuxUser,
+		})
+	}, func() {
+		runtimeStatus, runtimeErr = a.runtime.Inspect(system.RuntimeInspectSpec{User: site.OwnerLinuxUser})
 	})
-	runtimeStatus, runtimeErr := a.runtime.Inspect(system.RuntimeInspectSpec{User: site.OwnerLinuxUser})
 	branch := repositoryStatus.Branch
 	repositoryURL := repositoryStatus.RemoteURL
 	gitAuthStatus, gitAuthErr := a.gitAuth.Inspect(system.GitAuthInspectSpec{User: site.OwnerLinuxUser, SiteName: site.Name, RepositoryURL: repositoryURL})
@@ -3255,14 +3430,15 @@ func (a *App) handleSiteDetails(w http.ResponseWriter, r *http.Request) {
 		RuntimeCommandBody:             r.FormValue("runtime_command_body"),
 		CronSchedule:                   strings.TrimSpace(r.FormValue("cron_schedule")),
 		CronCommand:                    strings.TrimSpace(r.FormValue("cron_command")),
-		CronRunInSiteRoot:              r.FormValue("cron_run_in_site_root") != "0",
+		CronRunInSiteRoot:              cronRunInRootFromForm(r),
 		CronFilter:                     firstNonEmpty(strings.TrimSpace(r.FormValue("cron_filter")), "site"),
-		CronEditID:                     strings.TrimSpace(r.FormValue("cron_id")),
+		CronEditID:                     cronEditIDForAction(action, r.FormValue("cron_id")),
 		CronLogID:                      strings.TrimSpace(r.FormValue("cron_log_id")),
 		GitCredentialHost:              firstNonEmpty(strings.TrimSpace(r.FormValue("credential_host")), gitAuthStatus.RepositoryHost),
 		LaravelExtraWritablePaths:      r.FormValue("laravel_extra_writable_paths"),
 		NginxConfigContent:             r.FormValue("nginx_config_content"),
 	}
+	data.PreferredNodeVersion = firstNonEmpty(data.PreferredNodeVersion, site.NodeVersion)
 	if commandID, err := strconv.ParseInt(strings.TrimSpace(r.FormValue("runtime_command_id")), 10, 64); err == nil {
 		data.RuntimeCommandID = commandID
 	}
@@ -3602,6 +3778,10 @@ func (a *App) handleSiteDetails(w http.ResponseWriter, r *http.Request) {
 			data.RequestError = err.Error()
 			break
 		}
+		if err := a.checkSubdomainRootAvailable(r.Context(), site, 0, subdomainRecord.RootDirectory); err != nil {
+			data.RequestError = err.Error()
+			break
+		}
 		subdomainRecord.RepositoryURL = data.SubdomainRepositoryURL
 		subdomainRecord.BranchName = firstNonEmpty(data.SubdomainBranch, branch)
 		subdomainRecord.PostDeployCommand = data.SubdomainPostDeployCommand
@@ -3720,6 +3900,10 @@ func (a *App) handleSiteDetails(w http.ResponseWriter, r *http.Request) {
 			data.RequestError = "Subdomain root is already set to that directory."
 			break
 		}
+		if err := a.checkSubdomainRootAvailable(r.Context(), site, subdomain.ID, newRoot); err != nil {
+			data.RequestError = err.Error()
+			break
+		}
 		moveScript := "set -e; mkdir -p $(dirname " + shellSingleQuote(newRoot) + "); if [ -e " + shellSingleQuote(newRoot) + " ]; then echo 'Destination already exists'; exit 1; fi; if [ -e " + shellSingleQuote(subdomain.RootDirectory) + " ]; then mv " + shellSingleQuote(subdomain.RootDirectory) + " " + shellSingleQuote(newRoot) + "; else mkdir -p " + shellSingleQuote(newRoot) + "; fi"
 		output, actionErr := a.helper.Call(r.Context(), "runtime.run_shell_command", system.ShellCommandSpec{User: site.OwnerLinuxUser, WorkingDirectory: filepath.Dir(subdomain.RootDirectory), CommandBody: moveScript}, nil)
 		if actionErr != nil {
@@ -3789,7 +3973,7 @@ func (a *App) handleSiteDetails(w http.ResponseWriter, r *http.Request) {
 			data.RequestError = "Subdomain record could not be found."
 			break
 		}
-		if err := a.nginx.DeleteSite(system.SiteRemoval{Name: subdomainConfigName(site.Name, selected.FullDomain), Domain: selected.FullDomain, RootDirectory: selected.RootDirectory, ConfigPath: selected.NginxConfigPath}); err != nil {
+		if err := a.nginx.DeleteSite(system.SiteRemoval{Name: subdomainConfigName(site.Name, selected.FullDomain), Domain: selected.FullDomain, RootDirectory: a.subdomainRootSafeToRemove(r.Context(), site, *selected), ConfigPath: selected.NginxConfigPath}); err != nil {
 			data.RequestError = "Could not delete subdomain from Nginx: " + err.Error()
 			break
 		}
@@ -4557,8 +4741,17 @@ func (a *App) handleSubdomainDetails(w http.ResponseWriter, r *http.Request) {
 	}
 
 	inspectState := func(current domain.SiteSubdomain) (system.RepositoryStatus, system.RuntimeStatus, system.GitAuthStatus, []domain.DeploymentRelease, error) {
-		repositoryStatus, statusErr := a.deploys.Inspect(system.RepositoryInspectSpec{TargetDirectory: current.RootDirectory, RunAsUser: site.OwnerLinuxUser})
-		runtimeStatus, runtimeErr := a.runtime.Inspect(system.RuntimeInspectSpec{User: site.OwnerLinuxUser})
+		var (
+			repositoryStatus system.RepositoryStatus
+			statusErr        error
+			runtimeStatus    system.RuntimeStatus
+			runtimeErr       error
+		)
+		runConcurrently(func() {
+			repositoryStatus, statusErr = a.deploys.Inspect(system.RepositoryInspectSpec{TargetDirectory: current.RootDirectory, RunAsUser: site.OwnerLinuxUser})
+		}, func() {
+			runtimeStatus, runtimeErr = a.runtime.Inspect(system.RuntimeInspectSpec{User: site.OwnerLinuxUser})
+		})
 		repositoryURL := firstNonEmpty(current.RepositoryURL, repositoryStatus.RemoteURL)
 		gitAuthStatus, gitAuthErr := a.gitAuth.Inspect(system.GitAuthInspectSpec{User: site.OwnerLinuxUser, SiteName: current.FullDomain, RepositoryURL: repositoryURL})
 		releases := a.listSiteDeploymentReleases(r, current.RootDirectory, site.OwnerLinuxUser)
@@ -4620,17 +4813,17 @@ func (a *App) handleSubdomainDetails(w http.ResponseWriter, r *http.Request) {
 		PM2LogLines:                    firstNonEmpty(strings.TrimSpace(r.FormValue("pm2_log_lines")), "100"),
 		RuntimeCommandName:             strings.TrimSpace(r.FormValue("runtime_command_name")),
 		RuntimeCommandNodeVersion:      strings.TrimSpace(r.FormValue("runtime_command_node_version")),
-		RuntimeCommandBody:             r.FormValue("env_content"),
+		RuntimeCommandBody:             r.FormValue("runtime_command_body"),
 		CronSchedule:                   strings.TrimSpace(r.FormValue("cron_schedule")),
 		CronCommand:                    strings.TrimSpace(r.FormValue("cron_command")),
-		CronRunInSiteRoot:              r.FormValue("cron_run_in_site_root") != "0",
+		CronRunInSiteRoot:              cronRunInRootFromForm(r),
 		CronFilter:                     firstNonEmpty(strings.TrimSpace(r.FormValue("cron_filter")), "subdomain"),
-		CronEditID:                     strings.TrimSpace(r.FormValue("cron_id")),
+		CronEditID:                     cronEditIDForAction(action, r.FormValue("cron_id")),
 		CronLogID:                      strings.TrimSpace(r.FormValue("cron_log_id")),
 		GitCredentialHost:              firstNonEmpty(strings.TrimSpace(r.FormValue("credential_host")), gitAuthStatus.RepositoryHost),
 		LaravelExtraWritablePaths:      r.FormValue("laravel_extra_writable_paths"),
 	}
-	data.RuntimeCommandBody = firstNonEmpty(r.FormValue("runtime_command_body"), data.RuntimeCommandBody)
+	data.PreferredNodeVersion = firstNonEmpty(data.PreferredNodeVersion, subdomain.NodeVersion)
 	if commandID, err := strconv.ParseInt(strings.TrimSpace(r.FormValue("runtime_command_id")), 10, 64); err == nil {
 		data.RuntimeCommandID = commandID
 	}
@@ -5057,11 +5250,16 @@ func (a *App) handleSubdomainDetails(w http.ResponseWriter, r *http.Request) {
 			data.RequestError = "Subdomain root is already set to that directory."
 			break
 		}
+		if err := a.checkSubdomainRootAvailable(r.Context(), site, subdomain.ID, newRoot); err != nil {
+			data.RequestError = err.Error()
+			break
+		}
 		moveScript := "set -e; mkdir -p $(dirname " + shellSingleQuote(newRoot) + "); if [ -e " + shellSingleQuote(newRoot) + " ]; then echo 'Destination already exists'; exit 1; fi; if [ -e " + shellSingleQuote(subdomain.RootDirectory) + " ]; then mv " + shellSingleQuote(subdomain.RootDirectory) + " " + shellSingleQuote(newRoot) + "; else mkdir -p " + shellSingleQuote(newRoot) + "; fi"
 		output, actionErr := a.helper.Call(r.Context(), "runtime.run_shell_command", system.ShellCommandSpec{User: site.OwnerLinuxUser, WorkingDirectory: filepath.Dir(subdomain.RootDirectory), CommandBody: moveScript}, nil)
 		if actionErr != nil {
 			data.RequestError = "Could not move subdomain root: " + actionErr.Error()
 			data.CommandOutput = output
+			a.recordAudit(r.Context(), "site.subdomain.root.move", subdomain.FullDomain, "failure", map[string]any{"from": subdomain.RootDirectory, "to": newRoot, "error": actionErr.Error()})
 			break
 		}
 		siteSpec := buildSubdomainSiteSpec(site, subdomain, newRoot)
@@ -5076,8 +5274,9 @@ func (a *App) handleSubdomainDetails(w http.ResponseWriter, r *http.Request) {
 			data.CommandOutput = output
 			break
 		}
+		a.recordAudit(r.Context(), "site.subdomain.root.move", subdomain.FullDomain, "success", map[string]any{"from": subdomain.RootDirectory, "to": newRoot, "config_path": configPath})
 		data.CommandOutput = output
-		successMessage = "Subdomain root directory moved successfully."
+		successMessage = "Subdomain root directory moved. Cron jobs and PM2 processes that use the old path must be updated."
 	case "rollback_subdomain_release":
 		releaseCommit := strings.TrimSpace(r.FormValue("release_commit_sha"))
 		if releaseCommit == "" {
@@ -5088,8 +5287,10 @@ func (a *App) handleSubdomainDetails(w http.ResponseWriter, r *http.Request) {
 		if actionErr != nil {
 			data.RequestError = actionErr.Error()
 			data.CommandOutput = result.Output
+			a.recordAudit(r.Context(), "deploy.rollback", subdomain.FullDomain, "failure", map[string]any{"release_commit": releaseCommit, "error": actionErr.Error()})
 			break
 		}
+		a.recordAudit(r.Context(), "deploy.rollback", subdomain.FullDomain, "success", map[string]any{"release_commit": releaseCommit, "commit": result.CommitSHA, "previous_commit": result.PreviousCommitSHA})
 		if a.store != nil {
 			_ = a.store.CreateDeploymentRelease(r.Context(), domain.DeploymentRelease{RepositoryURL: subdomain.RepositoryURL, BranchName: "rollback", TargetDirectory: subdomain.RootDirectory, RunAsUser: site.OwnerLinuxUser, Action: result.Action, Status: "success", CommitSHA: result.CommitSHA, PreviousCommitSHA: result.PreviousCommitSHA, Output: result.Output})
 		}
@@ -5104,8 +5305,10 @@ func (a *App) handleSubdomainDetails(w http.ResponseWriter, r *http.Request) {
 		if actionErr != nil {
 			data.RequestError = "Could not enable TLS for subdomain: " + actionErr.Error()
 			data.CommandOutput = output
+			a.recordAudit(r.Context(), "nginx.enable_tls", subdomain.FullDomain, "failure", map[string]any{"email": data.SubdomainTLSEmail, "error": actionErr.Error()})
 			break
 		}
+		a.recordAudit(r.Context(), "nginx.enable_tls", subdomain.FullDomain, "success", map[string]any{"email": data.SubdomainTLSEmail})
 		data.CommandOutput = output
 		successMessage = "Subdomain TLS enabled successfully."
 	case "edit_subdomain_env":
@@ -5180,7 +5383,7 @@ func (a *App) handleSubdomainDetails(w http.ResponseWriter, r *http.Request) {
 		a.recordAudit(r.Context(), "site.nginx_config.rollback", targetLabel, "success", map[string]any{"config_path": configPath, "revision_id": nginxRevisionID, "target_type": "subdomain", "subdomain_id": subdomainTargetID})
 		successMessage = "Nginx config rollback completed successfully."
 	case "delete_subdomain":
-		if err := a.nginx.DeleteSite(system.SiteRemoval{Name: subdomainConfigName(site.Name, subdomain.FullDomain), Domain: subdomain.FullDomain, RootDirectory: subdomain.RootDirectory, ConfigPath: subdomain.NginxConfigPath}); err != nil {
+		if err := a.nginx.DeleteSite(system.SiteRemoval{Name: subdomainConfigName(site.Name, subdomain.FullDomain), Domain: subdomain.FullDomain, RootDirectory: a.subdomainRootSafeToRemove(r.Context(), site, subdomain), ConfigPath: subdomain.NginxConfigPath}); err != nil {
 			data.RequestError = "Could not delete subdomain from Nginx: " + err.Error()
 			break
 		}
@@ -5692,11 +5895,8 @@ func (a *App) renderSiteDetails(w http.ResponseWriter, r *http.Request, site dom
 		data.LaravelExtraWritablePaths = firstNonEmpty(data.LaravelExtraWritablePaths, site.LaravelExtraWritablePaths)
 		data.LaravelPermissionCommand = buildLaravelPermissionDisplayCommand(site.RootDirectory, site.OwnerLinuxUser, data.LaravelExtraWritablePaths)
 	}
-	envPath := filepath.Join(site.RootDirectory, ".env")
-	var envContent string
-	if _, err := a.helper.Call(r.Context(), "files.read_env", map[string]string{"path": envPath}, &envContent); err == nil {
-		data.EnvFileContent = envContent
-	}
+	data.EnvFilePath = filepath.Join(site.RootDirectory, ".env")
+	data.EnvFileContent, data.EnvFileNotice = a.readEnvFileForEditor(r.Context(), data.EnvFilePath)
 	if data.GitRepositoryURL == "" {
 		data.GitRepositoryURL = repositoryStatus.RemoteURL
 	}
@@ -5892,33 +6092,45 @@ func (a *App) renderSubdomainDetails(w http.ResponseWriter, r *http.Request, sit
 				return strings.ToLower(entries[i].Name) < strings.ToLower(entries[j].Name)
 			})
 			data.SiteBrowserEntries = entries
-			data.NodeVersionOptions = mergeNodeVersionOptions(
-				singleNodeVersionOptions(data.PreferredNodeVersion, data.SubdomainAutoDeployNodeVersion, data.NpmScriptNodeVersion, data.RuntimeCommandNodeVersion, data.PM2NodeVersion),
-				runtimeStatus.InstalledNodeVersions,
-			)
-			data.InstallNodeVersionOptions = mergeNodeVersionOptions(
-				singleNodeVersionOptions(data.RuntimeNodeVersion, data.PreferredNodeVersion),
-				runtimeStatus.AvailableNodeVersions,
-				runtimeStatus.InstalledNodeVersions,
-			)
 		}
 	}
+	// Node choices do not depend on the file listing: fill them even when
+	// the root directory is missing so the runtime forms stay usable.
+	data.NodeVersionOptions = mergeNodeVersionOptions(
+		singleNodeVersionOptions(data.PreferredNodeVersion, data.SubdomainAutoDeployNodeVersion, data.NpmScriptNodeVersion, data.RuntimeCommandNodeVersion, data.PM2NodeVersion),
+		runtimeStatus.InstalledNodeVersions,
+	)
+	data.InstallNodeVersionOptions = mergeNodeVersionOptions(
+		singleNodeVersionOptions(data.RuntimeNodeVersion, data.PreferredNodeVersion),
+		runtimeStatus.AvailableNodeVersions,
+		runtimeStatus.InstalledNodeVersions,
+	)
 	selectedFile := strings.TrimSpace(r.URL.Query().Get("file"))
+	if data.SiteBrowserSelectedFile != "" && selectedFile == "" {
+		// keep the file chosen by the action (e.g. after save_subdomain_file)
+		selectedFile = data.SiteBrowserSelectedFile
+	}
 	if absFile, relFile, err := resolveSiteBrowserPath(subdomain.RootDirectory, selectedFile); err == nil && relFile != "" {
 		data.SiteBrowserSelectedFile = relFile
-		var content string
-		if _, err := a.helper.Call(r.Context(), "files.read_text", map[string]any{"path": absFile, "max_bytes": 262144}, &content); err == nil {
-			data.SiteBrowserFileContent = content
-			if strings.Contains(content, "[truncated after ") {
-				data.SiteBrowserFileNotice = "Only the first 256 KB is shown."
+		if data.SiteBrowserFileContent == "" {
+			var content string
+			if _, err := a.helper.Call(r.Context(), "files.read_text", map[string]any{"path": absFile, "max_bytes": 262144}, &content); err == nil {
+				data.SiteBrowserFileContent = content
+				if strings.Contains(content, "[truncated after ") {
+					data.SiteBrowserFileNotice = "Only the first 256 KB is shown."
+				}
 			}
 		}
+		data.SiteBrowserFileEditable = isEditableSiteFile(relFile)
+		if !data.SiteBrowserFileEditable && data.SiteBrowserFileNotice == "" {
+			data.SiteBrowserFileNotice = "This file type is read-only in the panel editor."
+		}
 	}
-	envPath := filepath.Join(subdomain.RootDirectory, ".env")
-	var envContent string
-	if _, err := a.helper.Call(r.Context(), "files.read_env", map[string]string{"path": envPath}, &envContent); err == nil {
-		data.EnvFileContent = envContent
+	if rootsOverlap(subdomain.RootDirectory, site.RootDirectory) {
+		data.SubdomainRootWarning = "This subdomain shares its root directory with " + site.Name + " (" + site.RootDirectory + "). Files, .env, git and cron actions here change the main site. Move the subdomain root to its own directory in Settings."
 	}
+	data.EnvFilePath = filepath.Join(subdomain.RootDirectory, ".env")
+	data.EnvFileContent, data.EnvFileNotice = a.readEnvFileForEditor(r.Context(), data.EnvFilePath)
 	ecosystemPath := filepath.Join(subdomain.RootDirectory, "ecosystem.config.cjs")
 	var ecosystemContent string
 	if _, err := a.helper.Call(r.Context(), "files.read_text", map[string]string{"path": ecosystemPath}, &ecosystemContent); err == nil && ecosystemContent != "" {
@@ -7510,6 +7722,7 @@ func (a *App) handleSiteFileAction(w http.ResponseWriter, r *http.Request) {
 	}
 
 	rootDirectory := site.RootDirectory
+	auditTarget := site.Name
 	if req.SubdomainID > 0 {
 		subdomains, subErr := a.store.ListSiteSubdomains(r.Context(), site.ID)
 		if subErr != nil {
@@ -7522,6 +7735,7 @@ func (a *App) handleSiteFileAction(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		rootDirectory = sub.RootDirectory
+		auditTarget = sub.FullDomain
 	}
 
 	switch strings.ToLower(strings.TrimSpace(req.Action)) {
@@ -7557,11 +7771,11 @@ func (a *App) handleSiteFileAction(w http.ResponseWriter, r *http.Request) {
 			"mode":       mode,
 		}, nil)
 		if callErr != nil {
-			a.recordAudit(r.Context(), "site.file.save", site.Name, "failure", map[string]any{"path": normalisedRel, "error": callErr.Error()})
+			a.recordAudit(r.Context(), "site.file.save", auditTarget, "failure", map[string]any{"path": normalisedRel, "error": callErr.Error()})
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": callErr.Error()})
 			return
 		}
-		a.recordAudit(r.Context(), "site.file.save", site.Name, "success", map[string]any{"path": normalisedRel, "bytes": len(req.Content), "mode": mode, "transport": "ajax"})
+		a.recordAudit(r.Context(), "site.file.save", auditTarget, "success", map[string]any{"path": normalisedRel, "bytes": len(req.Content), "mode": mode, "transport": "ajax"})
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":      true,
 			"message": normalisedRel + " saved",
@@ -7612,11 +7826,11 @@ func (a *App) handleSiteFileAction(w http.ResponseWriter, r *http.Request) {
 			"create_only": true,
 		}, nil)
 		if callErr != nil {
-			a.recordAudit(r.Context(), "site.file.create", site.Name, "failure", map[string]any{"path": normalisedRel, "error": callErr.Error()})
+			a.recordAudit(r.Context(), "site.file.create", auditTarget, "failure", map[string]any{"path": normalisedRel, "error": callErr.Error()})
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": callErr.Error()})
 			return
 		}
-		a.recordAudit(r.Context(), "site.file.create", site.Name, "success", map[string]any{"path": normalisedRel, "mode": mode, "transport": "ajax"})
+		a.recordAudit(r.Context(), "site.file.create", auditTarget, "success", map[string]any{"path": normalisedRel, "mode": mode, "transport": "ajax"})
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":      true,
 			"message": normalisedRel + " created",
@@ -7651,11 +7865,11 @@ func (a *App) handleSiteFileAction(w http.ResponseWriter, r *http.Request) {
 			"mode":      mode,
 		}, nil)
 		if callErr != nil {
-			a.recordAudit(r.Context(), "site.file.chmod", site.Name, "failure", map[string]any{"path": normalisedRel, "mode": mode, "error": callErr.Error()})
+			a.recordAudit(r.Context(), "site.file.chmod", auditTarget, "failure", map[string]any{"path": normalisedRel, "mode": mode, "error": callErr.Error()})
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": callErr.Error()})
 			return
 		}
-		a.recordAudit(r.Context(), "site.file.chmod", site.Name, "success", map[string]any{"path": normalisedRel, "mode": mode, "transport": "ajax"})
+		a.recordAudit(r.Context(), "site.file.chmod", auditTarget, "success", map[string]any{"path": normalisedRel, "mode": mode, "transport": "ajax"})
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":      true,
 			"message": normalisedRel + " permissions set to " + mode,

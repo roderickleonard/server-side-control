@@ -1,3 +1,12 @@
 build/
 config/panel.env
 .DS_Store
+
+# Ruflo runtime data and the local graphify knowledge graph
+.claude-flow/data/
+.claude-flow/logs/
+.claude-flow/sessions/
+.swarm/
+agentdb.rvf*
+ruvector.db
+graphify-out/

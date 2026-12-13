@@ -203,3 +203,40 @@ func (s *Store) TouchPanelUserLastLogin(ctx context.Context, username string) er
 	}
 	return nil
 }
+// GetPanelUserPasswordHash returns the panel-managed password hash for a user,
+// or "" when the user still signs in with the installer-provided password.
+func (s *Store) GetPanelUserPasswordHash(ctx context.Context, username string) (string, error) {
+	username = strings.TrimSpace(username)
+	if username == "" {
+		return "", fmt.Errorf("username is required")
+	}
+	var hash string
+	err := s.db.QueryRowContext(ctx, `SELECT password_hash FROM panel_users WHERE linux_user = ? LIMIT 1`, username).Scan(&hash)
+	if err != nil {
+		if err == sql.ErrNoRows {
+			return "", nil
+		}
+		return "", fmt.Errorf("query panel user password: %w", err)
+	}
+	return strings.TrimSpace(hash), nil
+}
+
+func (s *Store) SetPanelUserPasswordHash(ctx context.Context, username string, hash string) error {
+	username = strings.TrimSpace(username)
+	hash = strings.TrimSpace(hash)
+	if username == "" {
+		return fmt.Errorf("username is required")
+	}
+	if hash == "" {
+		return fmt.Errorf("password hash is required")
+	}
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO panel_users (linux_user, role, enabled, password_hash, totp_enabled, totp_secret, recovery_codes_json)
+		VALUES (?, 'operator', 1, ?, 0, '', '[]')
+		ON DUPLICATE KEY UPDATE password_hash = VALUES(password_hash)
+	`, username, hash)
+	if err != nil {
+		return fmt.Errorf("save panel user password: %w", err)
+	}
+	return nil
+}

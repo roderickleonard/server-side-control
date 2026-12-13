@@ -289,3 +289,24 @@ func readProcCPUPercent(pid int, uptimeSeconds float64) float64 {
 	}
 	return (utime+stime) / clkTck / elapsed * 100
 }
+
+func platformLiveReaders() liveReaders {
+	return liveReaders{
+		cpu: func() (uint64, uint64, bool) {
+			data, err := os.ReadFile("/proc/stat")
+			if err != nil {
+				return 0, 0, false
+			}
+			return parseProcStatCPU(string(data))
+		},
+		net: func() (uint64, uint64, bool) {
+			data, err := os.ReadFile("/proc/net/dev")
+			if err != nil {
+				return 0, 0, false
+			}
+			return parseProcNetDev(string(data))
+		},
+		mem:  readMemory,
+		load: readLoadAverage,
+	}
+}

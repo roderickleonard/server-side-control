@@ -150,6 +150,37 @@ func (s *Store) Migrate(ctx context.Context) error {
 		return fmt.Errorf("ensure panel_user_passkeys table: %w", err)
 	}
 
+	if err := s.ensurePanelUsersPasswordColumn(ctx); err != nil {
+		return fmt.Errorf("ensure panel_users password column: %w", err)
+	}
+
+	return nil
+}
+
+func (s *Store) ensurePanelUsersPasswordColumn(ctx context.Context) error {
+	if s == nil {
+		return nil
+	}
+	var count int
+	err := s.db.QueryRowContext(ctx, `
+		SELECT COUNT(*)
+		FROM information_schema.columns
+		WHERE table_schema = DATABASE()
+		  AND table_name = 'panel_users'
+		  AND column_name = 'password_hash'
+	`).Scan(&count)
+	if err != nil {
+		return err
+	}
+	if count > 0 {
+		return nil
+	}
+	if _, err := s.db.ExecContext(ctx, `ALTER TABLE panel_users ADD COLUMN password_hash VARCHAR(255) NOT NULL DEFAULT '' AFTER enabled`); err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
+			return nil
+		}
+		return err
+	}
 	return nil
 }
 

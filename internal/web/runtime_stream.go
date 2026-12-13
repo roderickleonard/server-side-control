@@ -10,9 +10,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/kaganyegin/server-side-control/internal/domain"
 	"github.com/kaganyegin/server-side-control/internal/system"
@@ -100,14 +102,15 @@ func (a *App) handleSiteRuntimeStream(w http.ResponseWriter, r *http.Request) {
 	targetDirectory := site.RootDirectory
 	targetLabel := site.Name
 	targetNodeVersion := strings.TrimSpace(site.NodeVersion)
-	if subdomainID, err := strconv.ParseInt(strings.TrimSpace(r.FormValue("subdomain_id")), 10, 64); err == nil && subdomainID > 0 {
-		if subdomains, listErr := a.store.ListSiteSubdomains(r.Context(), site.ID); listErr == nil {
-			if subdomain, ok := findSiteSubdomain(subdomains, subdomainID); ok {
-				targetDirectory = subdomain.RootDirectory
-				targetLabel = subdomain.FullDomain
-				targetNodeVersion = strings.TrimSpace(subdomain.NodeVersion)
-			}
-		}
+	requestSubdomain, status, resolveErr := a.requestedSubdomain(r, site)
+	if resolveErr != nil {
+		writeJSON(w, status, map[string]string{"error": resolveErr.Error()})
+		return
+	}
+	if requestSubdomain != nil {
+		targetDirectory = requestSubdomain.RootDirectory
+		targetLabel = requestSubdomain.FullDomain
+		targetNodeVersion = strings.TrimSpace(requestSubdomain.NodeVersion)
 	}
 	var (
 		helperAction string
@@ -903,14 +906,31 @@ func (a *App) handleSitesStream(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		spec.RootDirectory = rootDirectory
+		options := siteCreateOptionsFromForm(r)
 		switch spec.Mode {
 		case "reverse_proxy":
 			spec.PHPVersion = ""
 		case "static":
 			spec.UpstreamURL = ""
 			spec.PHPVersion = ""
+			options.NodeVersion = ""
 		case "php":
 			spec.UpstreamURL = ""
+			options.NodeVersion = ""
+		}
+		if err := options.validate(spec); err != nil {
+			_, _ = io.WriteString(streamWriter, err.Error()+"\n\n[command failed]\n")
+			return
+		}
+		if spec.Mode == "php" && options.InstallPHP {
+			_, _ = io.WriteString(streamWriter, "$ install php "+spec.PHPVersion+"\n\n")
+			if err := a.streamHelperAction(r.Context(), streamWriter, "php.install_versions", map[string]any{"versions": []string{spec.PHPVersion}}); err != nil {
+				a.recordAudit(r.Context(), "php.install_versions", spec.PHPVersion, "failure", map[string]any{"site": spec.Name, "error": err.Error()})
+				_, _ = io.WriteString(streamWriter, "\n\nPHP could not be installed, so the site was not created.\n[command failed]\n")
+				return
+			}
+			a.recordAudit(r.Context(), "php.install_versions", spec.PHPVersion, "success", map[string]any{"site": spec.Name})
+			_, _ = io.WriteString(streamWriter, "\n")
 		}
 		_, _ = io.WriteString(streamWriter, "$ apply nginx site\n\n")
 		if err := a.streamHelperAction(r.Context(), streamWriter, "nginx.apply_site", spec); err != nil {
@@ -920,7 +940,7 @@ func (a *App) handleSitesStream(w http.ResponseWriter, r *http.Request) {
 		}
 		configPath := filepath.Join(a.cfg.NginxAvailableDir, spec.Name+".conf")
 		if a.store != nil {
-			if err := a.store.CreateManagedSite(r.Context(), domain.ManagedSite{Name: spec.Name, OwnerLinuxUser: spec.OwnerLinuxUser, DomainName: spec.Domain, RootDirectory: spec.RootDirectory, Runtime: spec.Mode, UpstreamURL: spec.UpstreamURL, PHPVersion: spec.PHPVersion, NginxConfigPath: configPath}); err != nil {
+			if err := a.store.CreateManagedSite(r.Context(), domain.ManagedSite{Name: spec.Name, OwnerLinuxUser: spec.OwnerLinuxUser, DomainName: spec.Domain, RootDirectory: spec.RootDirectory, Runtime: spec.Mode, UpstreamURL: spec.UpstreamURL, PHPVersion: spec.PHPVersion, NodeVersion: options.NodeVersion, NginxConfigPath: configPath}); err != nil {
 				a.recordAudit(r.Context(), "nginx.apply_site", spec.Name, "failure", map[string]any{"domain": spec.Domain, "mode": spec.Mode, "config_path": configPath, "store_error": err.Error()})
 				_, _ = io.WriteString(streamWriter, "\nPanel record save failed: "+err.Error()+"\n")
 				_, _ = io.WriteString(streamWriter, "\n[command failed]\n")
@@ -928,6 +948,28 @@ func (a *App) handleSitesStream(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		a.recordAudit(r.Context(), "nginx.apply_site", spec.Name, "success", map[string]any{"domain": spec.Domain, "mode": spec.Mode, "config_path": configPath})
+		_, _ = io.WriteString(streamWriter, "\nSite "+spec.Name+" created.\n")
+		warnings := 0
+		if spec.Mode == "reverse_proxy" && options.InstallNode && options.NodeVersion != "" {
+			warnings += a.streamNodeRuntimeSetup(r.Context(), streamWriter, spec.Name, spec.OwnerLinuxUser, options.NodeVersion)
+		}
+		if options.IssueTLS {
+			request := system.TLSRequest{Domain: spec.Domain, Email: options.TLSEmail, Redirect: true, ConfigPath: configPath}
+			if options.TLSWWW && !strings.HasPrefix(strings.ToLower(spec.Domain), "www.") {
+				request.AdditionalDomains = []string{"www." + spec.Domain}
+			}
+			_, _ = io.WriteString(streamWriter, "\n$ request tls certificate\n\n")
+			if err := a.streamHelperAction(r.Context(), streamWriter, "nginx.enable_tls", request); err != nil {
+				warnings++
+				a.recordAudit(r.Context(), "nginx.enable_tls", request.Domain, "failure", map[string]any{"email": request.Email, "additional_domains": request.AdditionalDomains, "error": err.Error()})
+				_, _ = io.WriteString(streamWriter, "\nwarning: the certificate was not issued. Check DNS and retry from the site page.\n")
+			} else {
+				a.recordAudit(r.Context(), "nginx.enable_tls", request.Domain, "success", map[string]any{"email": request.Email, "redirect": true, "additional_domains": request.AdditionalDomains})
+			}
+		}
+		if warnings > 0 {
+			_, _ = io.WriteString(streamWriter, fmt.Sprintf("\nThe site was created, %d optional step(s) need attention.\n", warnings))
+		}
 		_, _ = io.WriteString(streamWriter, "\n\n[command completed]\n")
 	case "delete":
 		if a.store == nil {
@@ -1133,19 +1175,21 @@ func (a *App) handleSiteActionStream(w http.ResponseWriter, r *http.Request) {
 		auditMeta       map[string]any
 		previousCommit  string
 		appendRepoState bool
+		manualRelease   *domain.DeploymentRelease
 	)
 	targetDirectory := site.RootDirectory
 	targetUser := site.OwnerLinuxUser
 	targetLabel := site.Name
 	targetExtraWritablePaths := parseStoredLaravelExtraWritablePaths(site.LaravelExtraWritablePaths)
-	if subdomainID, err := strconv.ParseInt(strings.TrimSpace(r.FormValue("subdomain_id")), 10, 64); err == nil && subdomainID > 0 {
-		if subdomains, listErr := a.store.ListSiteSubdomains(r.Context(), site.ID); listErr == nil {
-			if subdomain, ok := findSiteSubdomain(subdomains, subdomainID); ok {
-				targetDirectory = subdomain.RootDirectory
-				targetLabel = subdomain.FullDomain
-				targetExtraWritablePaths = parseStoredLaravelExtraWritablePaths(subdomain.LaravelExtraWritablePaths)
-			}
-		}
+	requestSubdomain, status, resolveErr := a.requestedSubdomain(r, site)
+	if resolveErr != nil {
+		writeJSON(w, status, map[string]string{"error": resolveErr.Error()})
+		return
+	}
+	if requestSubdomain != nil {
+		targetDirectory = requestSubdomain.RootDirectory
+		targetLabel = requestSubdomain.FullDomain
+		targetExtraWritablePaths = parseStoredLaravelExtraWritablePaths(requestSubdomain.LaravelExtraWritablePaths)
 	}
 	switch action {
 	case "sync_repository":
@@ -1168,6 +1212,7 @@ func (a *App) handleSiteActionStream(w http.ResponseWriter, r *http.Request) {
 		}
 		auditAction = "deploy.site_sync"
 		label = "git sync"
+		manualRelease = &domain.DeploymentRelease{RepositoryURL: repositoryURL, BranchName: branch, TargetDirectory: site.RootDirectory, RunAsUser: site.OwnerLinuxUser}
 		auditMeta = map[string]any{"repository_url": repositoryURL, "branch": branch, "run_as_user": site.OwnerLinuxUser, "target_directory": site.RootDirectory}
 		appendRepoState = true
 		if status, inspectErr := a.deploys.Inspect(system.RepositoryInspectSpec{TargetDirectory: site.RootDirectory, RunAsUser: site.OwnerLinuxUser}); inspectErr == nil {
@@ -1207,6 +1252,7 @@ func (a *App) handleSiteActionStream(w http.ResponseWriter, r *http.Request) {
 		}
 		auditAction = "deploy.subdomain_sync"
 		label = "git sync " + subdomain.FullDomain
+		manualRelease = &domain.DeploymentRelease{RepositoryURL: subdomain.RepositoryURL, BranchName: strings.TrimSpace(subdomain.BranchName), TargetDirectory: subdomain.RootDirectory, RunAsUser: targetUser}
 		auditMeta = map[string]any{"repository_url": subdomain.RepositoryURL, "branch": strings.TrimSpace(subdomain.BranchName), "run_as_user": targetUser, "target_directory": subdomain.RootDirectory, "subdomain_id": subdomain.ID}
 		appendRepoState = true
 		if status, inspectErr := a.deploys.Inspect(system.RepositoryInspectSpec{TargetDirectory: subdomain.RootDirectory, RunAsUser: targetUser}); inspectErr == nil {
@@ -1334,11 +1380,12 @@ func (a *App) handleSiteActionStream(w http.ResponseWriter, r *http.Request) {
 		label = "trust host " + host
 		auditMeta = map[string]any{"run_as_user": site.OwnerLinuxUser, "host": host}
 	case "run_ssh_command":
-		workingDirectory := strings.TrimSpace(r.FormValue("ssh_working_directory"))
-		commandBody := r.FormValue("ssh_command_body")
-		if workingDirectory == "" {
-			workingDirectory = site.RootDirectory
+		workingDirectory, dirErr := shellWorkingDirectoryWithin(targetDirectory, r.FormValue("ssh_working_directory"))
+		if dirErr != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": dirErr.Error()})
+			return
 		}
+		commandBody := r.FormValue("ssh_command_body")
 		if strings.TrimSpace(commandBody) == "" {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "shell command is required"})
 			return
@@ -1452,6 +1499,20 @@ func (a *App) handleSiteActionStream(w http.ResponseWriter, r *http.Request) {
 			if strings.TrimSpace(status.CurrentCommit) != "" {
 				_, _ = io.WriteString(streamWriter, "Current commit: "+strings.TrimSpace(status.CurrentCommit)+"\n")
 			}
+			if manualRelease != nil && a.store != nil && strings.TrimSpace(status.CurrentCommit) != "" {
+				// Manual syncs belong in release history too, so they can be rolled back.
+				manualRelease.Action = "manual_pull"
+				if previousCommit == "" {
+					manualRelease.Action = "manual_clone"
+				}
+				manualRelease.Status = "success"
+				manualRelease.CommitSHA = strings.TrimSpace(status.CurrentCommit)
+				manualRelease.PreviousCommitSHA = previousCommit
+				manualRelease.Output = lastBytes(output.String(), 64*1024)
+				if err := a.store.CreateDeploymentRelease(r.Context(), *manualRelease); err != nil {
+					a.logger.Warn("record manual release", "target", targetLabel, "error", err)
+				}
+			}
 		}
 	}
 	_, _ = io.WriteString(streamWriter, "\n\n[command completed]\n")
@@ -1460,4 +1521,140 @@ func (a *App) handleSiteActionStream(w http.ResponseWriter, r *http.Request) {
 func mustMarshal(value any) json.RawMessage {
 	payload, _ := json.Marshal(value)
 	return payload
+}
+
+// siteCreateOptions are the optional setup steps of the new-site wizard.
+type siteCreateOptions struct {
+	NodeVersion string
+	InstallNode bool
+	InstallPHP  bool
+	IssueTLS    bool
+	TLSEmail    string
+	TLSWWW      bool
+}
+
+func siteCreateOptionsFromForm(r *http.Request) siteCreateOptions {
+	return siteCreateOptions{
+		NodeVersion: strings.TrimSpace(r.FormValue("node_version")),
+		InstallNode: r.FormValue("install_node") == "1",
+		InstallPHP:  r.FormValue("install_php") == "1",
+		IssueTLS:    r.FormValue("issue_tls") == "1",
+		TLSEmail:    strings.TrimSpace(r.FormValue("tls_email")),
+		TLSWWW:      r.FormValue("tls_www") == "1",
+	}
+}
+
+func (o siteCreateOptions) validate(spec system.SiteSpec) error {
+	if o.NodeVersion != "" && !slices.Contains(siteWizardNodeVersions, o.NodeVersion) {
+		return fmt.Errorf("unsupported Node.js version %q", o.NodeVersion)
+	}
+	if spec.Mode == "php" && strings.TrimSpace(spec.PHPVersion) == "" {
+		return fmt.Errorf("choose a PHP version for a PHP site")
+	}
+	if spec.Mode == "reverse_proxy" && strings.TrimSpace(spec.UpstreamURL) == "" {
+		return fmt.Errorf("an app port is required for a Node.js site")
+	}
+	if o.IssueTLS && !strings.Contains(o.TLSEmail, "@") {
+		return fmt.Errorf("a valid email is required to issue a certificate")
+	}
+	return nil
+}
+
+// streamNodeRuntimeSetup installs nvm, the chosen Node.js version and PM2 for
+// the site owner. Failures are reported as warnings because the site itself
+// already exists; it returns the number of failed steps.
+func (a *App) streamNodeRuntimeSetup(ctx context.Context, streamWriter io.Writer, siteName string, user string, nodeVersion string) int {
+	status, err := a.runtime.Inspect(system.RuntimeInspectSpec{User: user})
+	if err != nil {
+		_, _ = io.WriteString(streamWriter, "\nwarning: the Node.js runtime of "+user+" could not be inspected: "+err.Error()+"\n")
+		return 1
+	}
+	type step struct {
+		label  string
+		action string
+		run    func() (string, error)
+	}
+	steps := []step{}
+	if !status.NVMInstalled {
+		steps = append(steps, step{"install nvm for " + user, "runtime.install_nvm", func() (string, error) { return a.runtime.InstallNVM(user) }})
+	}
+	steps = append(steps, step{"install node " + nodeVersion, "runtime.install_node", func() (string, error) {
+		return a.runtime.InstallNode(system.NodeInstallSpec{User: user, Version: nodeVersion, SetDefault: !status.NVMInstalled || status.DefaultNodeVersion == ""})
+	}})
+	if !status.PM2Installed {
+		steps = append(steps, step{"install pm2", "runtime.install_pm2", func() (string, error) {
+			return a.runtime.InstallPM2(system.PM2InstallSpec{User: user, NodeVersion: nodeVersion})
+		}})
+	}
+	for _, current := range steps {
+		_, _ = io.WriteString(streamWriter, "\n$ "+current.label+"\n\n")
+		output, err := current.run()
+		if strings.TrimSpace(output) != "" {
+			_, _ = io.WriteString(streamWriter, strings.TrimSpace(output)+"\n")
+		}
+		if err != nil {
+			a.recordAudit(ctx, current.action, siteName, "failure", map[string]any{"run_as_user": user, "version": nodeVersion, "error": err.Error()})
+			_, _ = io.WriteString(streamWriter, "warning: "+current.label+" failed: "+err.Error()+"\n")
+			return 1
+		}
+		a.recordAudit(ctx, current.action, siteName, "success", map[string]any{"run_as_user": user, "version": nodeVersion})
+	}
+	return 0
+}
+
+// requestedSubdomain resolves the subdomain_id a details form sent. It never
+// falls back to the parent site: an action meant for a subdomain that cannot
+// be found must fail instead of touching the site root.
+func (a *App) requestedSubdomain(r *http.Request, site domain.ManagedSite) (*domain.SiteSubdomain, int, error) {
+	raw := strings.TrimSpace(r.FormValue("subdomain_id"))
+	if raw == "" || raw == "0" {
+		return nil, http.StatusOK, nil
+	}
+	subdomainID, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || subdomainID <= 0 {
+		return nil, http.StatusBadRequest, fmt.Errorf("invalid subdomain id")
+	}
+	subdomains, err := a.store.ListSiteSubdomains(r.Context(), site.ID)
+	if err != nil {
+		return nil, http.StatusInternalServerError, fmt.Errorf("subdomains could not be loaded")
+	}
+	subdomain, ok := findSiteSubdomain(subdomains, subdomainID)
+	if !ok {
+		return nil, http.StatusNotFound, fmt.Errorf("subdomain could not be found, reload the page")
+	}
+	return &subdomain, http.StatusOK, nil
+}
+
+// shellWorkingDirectoryWithin returns the requested working directory when it
+// stays inside root, or root itself when none was requested.
+func shellWorkingDirectoryWithin(root string, requested string) (string, error) {
+	root = filepath.Clean(strings.TrimSpace(root))
+	if root == "" || root == "." || !filepath.IsAbs(root) {
+		return "", fmt.Errorf("target root directory is not configured")
+	}
+	requested = strings.TrimSpace(requested)
+	if requested == "" {
+		return root, nil
+	}
+	if !filepath.IsAbs(requested) {
+		requested = filepath.Join(root, requested)
+	}
+	requested = filepath.Clean(requested)
+	rel, err := filepath.Rel(root, requested)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("working directory must be inside %s", root)
+	}
+	return requested, nil
+}
+
+// lastBytes keeps the tail of a command transcript that fits in limit bytes.
+func lastBytes(value string, limit int) string {
+	if limit <= 0 || len(value) <= limit {
+		return value
+	}
+	start := len(value) - limit
+	for start < len(value) && !utf8.RuneStart(value[start]) {
+		start++
+	}
+	return value[start:]
 }

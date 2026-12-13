@@ -14,6 +14,10 @@ func (stubPM2Manager) List(user string) (string, error) {
 	return "", fmt.Errorf("pm2 management is only supported on Ubuntu target hosts")
 }
 
+func (stubPM2Manager) Processes(user string) ([]PM2Process, error) {
+	return nil, fmt.Errorf("pm2 management is only supported on Ubuntu target hosts")
+}
+
 func (stubPM2Manager) Restart(user string, processName string) (string, error) {
 	return "", fmt.Errorf("pm2 management is only supported on Ubuntu target hosts")
 }

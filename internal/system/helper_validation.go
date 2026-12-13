@@ -69,6 +69,7 @@ var allowedHelperActions = map[string]struct{}{
 	"git_auth.trust_host":           {},
 	"git_auth.store_credential":     {},
 	"pm2.list":                      {},
+	"pm2.processes":                 {},
 	"pm2.restart":                   {},
 	"pm2.reload":                    {},
 	"pm2.start":                     {},

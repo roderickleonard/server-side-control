@@ -93,3 +93,25 @@ func (s *Store) UpdateSiteSubdomainLaravelExtraWritablePaths(ctx context.Context
 	}
 	return nil
 }
+
+// CountSubdomainsBySite returns how many subdomains each managed site has.
+func (s *Store) CountSubdomainsBySite(ctx context.Context) (map[int64]int, error) {
+	counts := make(map[int64]int)
+	if s == nil {
+		return counts, nil
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT site_id, COUNT(*) FROM site_subdomains GROUP BY site_id`)
+	if err != nil {
+		return counts, fmt.Errorf("count site subdomains: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var siteID int64
+		var count int
+		if err := rows.Scan(&siteID, &count); err != nil {
+			return counts, fmt.Errorf("scan site subdomain count: %w", err)
+		}
+		counts[siteID] = count
+	}
+	return counts, rows.Err()
+}
