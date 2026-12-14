@@ -303,6 +303,74 @@
         <p class="muted details-note" style="margin-top:12px;">No passkeys registered yet.</p>
         {{end}}
     </article>
+    {{if .CanManageAPITokens}}
+    <article class="panel" id="api-tokens">
+        <h3><i class="bi bi-phone" style="color:var(--accent);"></i>Mobile app access</h3>
+        <p class="muted details-note">Create a read-only token for the Android app. A token can read server status, sites, PM2 processes, updates and the audit log, but cannot change anything. Revoke it here if a phone is lost.</p>
+        {{if .NewAPIToken}}
+        <div class="alert alert-warn" role="status"><span>Copy this token now and paste it into the app together with <code>{{.PanelBaseURL}}</code>. It is not shown again.</span></div>
+        <div class="form-grid two-up" style="margin-bottom:12px;">
+            <label><span>New token</span><input type="text" id="new-api-token" value="{{.NewAPIToken}}" readonly autocomplete="off" spellcheck="false"></label>
+            <div class="form-actions" style="align-items:end;"><button type="button" class="btn btn-sm btn-outline-secondary" data-copy-target="new-api-token"><i class="bi bi-clipboard"></i> Copy</button></div>
+        </div>
+        {{end}}
+        <form method="post" class="stack-form compact-form" autocomplete="off">
+            <input type="hidden" name="settings_action" value="create_api_token">
+                <input type="hidden" name="panel_listen_addr" value="{{$.PanelListenAddr}}">
+                <input type="hidden" name="panel_base_url" value="{{$.PanelBaseURL}}">
+                <input type="hidden" name="panel_service_name" value="{{$.PanelServiceName}}">
+                <input type="hidden" name="smtp_host" value="{{$.SMTPHost}}">
+                <input type="hidden" name="smtp_port" value="{{$.SMTPPort}}">
+                <input type="hidden" name="smtp_username" value="{{$.SMTPUsername}}">
+                <input type="hidden" name="smtp_password" value="{{$.SMTPPassword}}">
+                <input type="hidden" name="smtp_from" value="{{$.SMTPFrom}}">
+                <input type="hidden" name="smtp_to" value="{{$.SMTPTo}}">
+                <input type="hidden" name="openai_api_key" value="{{$.OpenAIAPIKey}}">
+                <input type="hidden" name="openai_model" value="{{$.OpenAIModel}}">
+            <div class="form-grid two-up">
+                <label><span>Token name</span><input type="text" name="api_token_label" maxlength="100" placeholder="My Pixel phone" required></label>
+                <div class="form-actions" style="align-items:end;"><button type="submit" class="btn btn-sm btn-outline-secondary"><i class="bi bi-plus-lg"></i> Create read-only token</button></div>
+            </div>
+        </form>
+        {{if .APITokens}}
+        <div class="table-card table-responsive" style="margin-top:16px;">
+            <table class="table table-theme">
+                <thead><tr><th>Name</th><th>Token</th><th>Created</th><th>Last used</th><th>Actions</th></tr></thead>
+                <tbody>
+                    {{range .APITokens}}
+                    <tr>
+                        <td>{{.Label}}</td>
+                        <td><code>{{.Prefix}}…</code></td>
+                        <td>{{.CreatedAt.Format "2006-01-02 15:04"}}</td>
+                        <td>{{if .LastUsedAt}}{{.LastUsedAt.Format "2006-01-02 15:04"}}{{else}}<span class="muted">Never</span>{{end}}</td>
+                        <td>
+                            <form method="post" class="inline-form" data-confirm-message="Revoke this token? Apps using it stop working at once.">
+                                <input type="hidden" name="settings_action" value="delete_api_token">
+                                <input type="hidden" name="api_token_id" value="{{.ID}}">
+                                <input type="hidden" name="panel_listen_addr" value="{{$.PanelListenAddr}}">
+                                <input type="hidden" name="panel_base_url" value="{{$.PanelBaseURL}}">
+                                <input type="hidden" name="panel_service_name" value="{{$.PanelServiceName}}">
+                                <input type="hidden" name="smtp_host" value="{{$.SMTPHost}}">
+                                <input type="hidden" name="smtp_port" value="{{$.SMTPPort}}">
+                                <input type="hidden" name="smtp_username" value="{{$.SMTPUsername}}">
+                                <input type="hidden" name="smtp_password" value="{{$.SMTPPassword}}">
+                                <input type="hidden" name="smtp_from" value="{{$.SMTPFrom}}">
+                                <input type="hidden" name="smtp_to" value="{{$.SMTPTo}}">
+                                <input type="hidden" name="openai_api_key" value="{{$.OpenAIAPIKey}}">
+                                <input type="hidden" name="openai_model" value="{{$.OpenAIModel}}">
+                                <button type="submit" class="btn btn-sm btn-outline-secondary">Revoke</button>
+                            </form>
+                        </td>
+                    </tr>
+                    {{end}}
+                </tbody>
+            </table>
+        </div>
+        {{else}}
+        <p class="muted details-note" style="margin-top:12px;">No API tokens yet.</p>
+        {{end}}
+    </article>
+    {{end}}
     <article class="panel">
         <h3><i class="bi bi-file-earmark-text" style="color:var(--muted);"></i>Config files</h3>
         <div class="info-grid" style="margin-bottom:16px;">

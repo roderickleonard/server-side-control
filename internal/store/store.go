@@ -154,6 +154,10 @@ func (s *Store) Migrate(ctx context.Context) error {
 		return fmt.Errorf("ensure panel_users password column: %w", err)
 	}
 
+	if err := s.ensureAPITokensTable(ctx); err != nil {
+		return fmt.Errorf("ensure panel_api_tokens table: %w", err)
+	}
+
 	return nil
 }
 

@@ -367,6 +367,24 @@
         }
     }, true);
 
+    // ── Copy buttons ─────────────────────────────────────────────────────
+    // A button with data-copy-target copies the value of that input.
+    document.addEventListener('click', async (event) => {
+        const button = event.target.closest('[data-copy-target]');
+        if (!button) return;
+        const field = document.getElementById(button.dataset.copyTarget);
+        if (!field) return;
+        const label = button.innerHTML;
+        try {
+            await navigator.clipboard.writeText(field.value);
+            button.textContent = 'Copied';
+        } catch (_) {
+            field.select();
+            button.textContent = 'Press Ctrl+C';
+        }
+        setTimeout(() => { button.innerHTML = label; }, 1800);
+    });
+
     // ── Navigation progress ──────────────────────────────────────────────
     // Server-rendered pages can take a moment; show that the click registered.
 

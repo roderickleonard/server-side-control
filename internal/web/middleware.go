@@ -34,7 +34,7 @@ func (a *App) securityHeadersMiddleware(next http.Handler) http.Handler {
 
 func (a *App) sessionMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/healthz" || r.URL.Path == "/favicon.ico" || r.URL.Path == "/login" || r.URL.Path == "/logout" || r.URL.Path == "/login/passkey/begin" || r.URL.Path == "/login/passkey/finish" || r.URL.Path == "/webhooks/site-deploy" || strings.HasPrefix(r.URL.Path, "/static/") {
+		if r.URL.Path == "/healthz" || r.URL.Path == "/favicon.ico" || r.URL.Path == "/login" || r.URL.Path == "/logout" || r.URL.Path == "/login/passkey/begin" || r.URL.Path == "/login/passkey/finish" || r.URL.Path == "/webhooks/site-deploy" || strings.HasPrefix(r.URL.Path, "/static/") || strings.HasPrefix(r.URL.Path, apiPathPrefix) {
 			next.ServeHTTP(w, r)
 			return
 		}

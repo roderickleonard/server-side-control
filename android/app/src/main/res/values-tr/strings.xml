@@ -1,0 +1,109 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="connect_intro">Sunucu panelinizin salt okunur görünümü: durum, siteler, süreçler, güncellemeler ve etkinlik. Uygulama sunucuda hiçbir şeyi değiştiremez.</string>
+    <string name="connect_address">Panel adresi</string>
+    <string name="connect_token">Salt okunur anahtar</string>
+    <string name="connect_button">Bağlan</string>
+    <string name="connect_help">Anahtarı panelde Ayarlar → Mobile app access bölümünden oluşturun. İstediğiniz zaman oradan iptal edebilirsiniz.</string>
+
+    <string name="error_invalid_url">Panel adresi geçerli değil. panel.ornek.com gibi bir adres yazın.</string>
+    <string name="error_unauthorized">Anahtar reddedildi. Yanlış yazılmış ya da iptal edilmiş olabilir; panelde yeni bir anahtar oluşturun.</string>
+    <string name="error_forbidden">Bu anahtarın hesabının artık panele erişimi yok.</string>
+    <string name="error_rate_limited">Bu ağdan çok fazla hatalı deneme yapıldı. Birkaç dakika sonra tekrar deneyin.</string>
+    <string name="error_bad_response">Bu adres panel gibi yanıt vermiyor. Adresi ve panelin güncel olduğunu kontrol edin.</string>
+    <string name="error_network">Panele ulaşılamadı: %1$s</string>
+    <string name="error_unavailable">Panel yanıt veremedi: %1$s</string>
+
+    <string name="action_retry">Tekrar dene</string>
+    <string name="action_menu">Menü</string>
+    <string name="action_sign_out">Çıkış yap</string>
+    <string name="action_cancel">Vazgeç</string>
+    <string name="sign_out_title">Çıkış yapılsın mı?</string>
+    <string name="sign_out_body">Anahtar bu telefondan silinir. Yeniden bağlanmak için anahtarı tekrar yapıştırmanız gerekir.</string>
+
+    <string name="state_on">Açık</string>
+    <string name="state_off">Kapalı</string>
+
+    <string name="tab_overview">Özet</string>
+    <string name="tab_sites">Siteler</string>
+    <string name="tab_processes">Süreçler</string>
+    <string name="tab_updates">Güncellemeler</string>
+    <string name="tab_activity">Etkinlik</string>
+
+    <string name="overview_server">Sunucu</string>
+    <string name="overview_os">Sistem</string>
+    <string name="overview_uptime">Çalışma süresi</string>
+    <string name="overview_cpu_cores">CPU çekirdeği</string>
+    <string name="overview_load">Yük (1/5/15 dk)</string>
+    <string name="overview_sites">Siteler</string>
+    <string name="overview_usage">Kullanım</string>
+    <string name="overview_memory">Bellek</string>
+    <string name="overview_memory_detail">%1$.1f / %2$.1f GB</string>
+    <string name="overview_disk">Disk</string>
+    <string name="overview_disk_detail">%1$d / %2$d GB</string>
+    <string name="overview_live">Son 5 dakika</string>
+    <string name="overview_live_waiting">Canlı veriler toplanıyor…</string>
+    <string name="overview_live_unsupported">Bu sunucu canlı veri göndermiyor.</string>
+    <string name="overview_cpu">CPU</string>
+    <string name="overview_network">Ağ</string>
+    <string name="overview_network_detail">↓ %1$s/sn  ↑ %2$s/sn</string>
+    <string name="overview_connection">Bağlantı</string>
+    <string name="overview_panel">Panel</string>
+    <string name="overview_token">Anahtar</string>
+    <string name="overview_access">Erişim</string>
+    <string name="overview_access_read_only">Salt okunur</string>
+
+    <string name="sites_search">%1$d sitede ara</string>
+    <string name="sites_none">Panel henüz hiçbir siteyi yönetmiyor.</string>
+    <string name="sites_no_match">Aramayla eşleşen site yok.</string>
+    <string name="site_name">Ad</string>
+    <string name="site_root">Kök dizin</string>
+    <string name="site_upstream">Upstream</string>
+    <string name="site_database">Veritabanı</string>
+    <string name="site_auto_deploy">Otomatik deploy</string>
+    <string name="site_auto_deploy_on">Açık, dal %1$s</string>
+    <string name="site_backup">Son yedek %1$s (%2$s)</string>
+    <string name="site_created">Eklendi</string>
+
+    <string name="pm2_online">Çalışıyor</string>
+    <string name="pm2_stopped">Durmuş</string>
+    <string name="pm2_errored">Hatalı</string>
+    <string name="pm2_unreadable">Bu kullanıcılar okunamadı</string>
+    <string name="pm2_none">PM2 süreci yok.</string>
+    <string name="pm2_stats">CPU %%%1$s · %2$s · %3$d yeniden başlatma</string>
+    <string name="pm2_up_since">Çalışıyor: %1$s</string>
+
+    <string name="updates_kernel">Çekirdek ve yeniden başlatma</string>
+    <string name="updates_running">Çalışan</string>
+    <string name="updates_latest">Kurulu en yeni</string>
+    <string name="updates_livepatch">Livepatch</string>
+    <string name="updates_auto">Otomatik güncelleme</string>
+    <string name="updates_auto_missing">Kurulu değil</string>
+    <string name="updates_scheduled_reboot">Planlı yeniden başlatma</string>
+    <string name="updates_checked">Kontrol edildi</string>
+    <string name="updates_reboot_risks">Yeniden başlatmadan sonra geri gelmeyecek PM2 uygulamaları</string>
+    <string name="updates_risk_no_startup">%1$d çalışıyor, açılış birimi yok</string>
+    <string name="updates_risk_unsaved">%1$d çalışıyor, süreç listesi kaydedilmemiş</string>
+    <string name="updates_restart_services">Yeniden başlatılması gereken servisler</string>
+    <string name="updates_up_to_date">Her şey güncel.</string>
+    <string name="updates_kernel_pending">Yeni çekirdek bekliyor</string>
+    <string name="updates_reboot_required">Güncellemelerin tamamlanması için yeniden başlatma gerekiyor.</string>
+    <string name="updates_tag_security">Güvenlik</string>
+    <string name="updates_tag_kernel">Çekirdek</string>
+    <plurals name="updates_packages">
+        <item quantity="one">%1$d paket güncellenebilir</item>
+        <item quantity="other">%1$d paket güncellenebilir</item>
+    </plurals>
+    <plurals name="updates_security">
+        <item quantity="one">%1$d güvenlik güncellemesi</item>
+        <item quantity="other">%1$d güvenlik güncellemesi</item>
+    </plurals>
+    <plurals name="updates_cves">
+        <item quantity="one">%1$d CVE</item>
+        <item quantity="other">%1$d CVE</item>
+    </plurals>
+
+    <string name="activity_all">Tümü</string>
+    <string name="activity_failures">Hatalar</string>
+    <string name="activity_none">Kayıtlı etkinlik yok.</string>
+</resources>

@@ -122,6 +122,9 @@ type TemplateData struct {
 	RecoveryCodes                     []string
 	RecoveryCodesRemaining            int
 	Passkeys                          []store.PanelUserPasskey
+	APITokens                         []store.APIToken
+	NewAPIToken                       string
+	CanManageAPITokens                bool
 	PasskeyLabel                      string
 	PasskeyError                      string
 	LinuxUsers                        []system.LinuxUser
@@ -473,6 +476,7 @@ func (a *App) registerRoutes() {
 	a.router.Handle("/static/", a.staticCacheHeaders(a.staticFS))
 	a.router.HandleFunc("/favicon.ico", a.handleFavicon)
 	a.router.HandleFunc("/healthz", a.handleHealthz)
+	a.router.HandleFunc(apiPathPrefix, a.handleAPI)
 	a.router.HandleFunc("/login", a.handleLogin)
 	a.router.HandleFunc("/login/passkey/begin", a.handlePasskeyLoginBegin)
 	a.router.HandleFunc("/login/passkey/finish", a.handlePasskeyLoginFinish)

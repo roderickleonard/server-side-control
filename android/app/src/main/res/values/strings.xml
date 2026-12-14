@@ -1,0 +1,111 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Server Side Control</string>
+
+    <string name="connect_intro">Read-only view of your server panel: status, sites, processes, updates and activity. The app cannot change anything on the server.</string>
+    <string name="connect_address">Panel address</string>
+    <string name="connect_token">Read-only token</string>
+    <string name="connect_button">Connect</string>
+    <string name="connect_help">Create the token in the panel under Settings → Mobile app access. You can revoke it there at any time.</string>
+
+    <string name="error_invalid_url">The panel address is not valid. Use something like panel.example.com.</string>
+    <string name="error_unauthorized">The token was rejected. It may be mistyped or revoked; create a new one in the panel.</string>
+    <string name="error_forbidden">This token\'s account no longer has panel access.</string>
+    <string name="error_rate_limited">Too many failed attempts from this network. Try again in a few minutes.</string>
+    <string name="error_bad_response">This address does not answer like the panel. Check it, and make sure the panel is up to date.</string>
+    <string name="error_network">Could not reach the panel: %1$s</string>
+    <string name="error_unavailable">The panel could not answer: %1$s</string>
+
+    <string name="action_retry">Retry</string>
+    <string name="action_menu">Menu</string>
+    <string name="action_sign_out">Sign out</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="sign_out_title">Sign out?</string>
+    <string name="sign_out_body">The token is removed from this phone. You will need to paste a token again to connect.</string>
+
+    <string name="state_on">On</string>
+    <string name="state_off">Off</string>
+
+    <string name="tab_overview">Overview</string>
+    <string name="tab_sites">Sites</string>
+    <string name="tab_processes">Processes</string>
+    <string name="tab_updates">Updates</string>
+    <string name="tab_activity">Activity</string>
+
+    <string name="overview_server">Server</string>
+    <string name="overview_os">System</string>
+    <string name="overview_uptime">Uptime</string>
+    <string name="overview_cpu_cores">CPU cores</string>
+    <string name="overview_load">Load (1/5/15 min)</string>
+    <string name="overview_sites">Sites</string>
+    <string name="overview_usage">Usage</string>
+    <string name="overview_memory">Memory</string>
+    <string name="overview_memory_detail">%1$.1f / %2$.1f GB</string>
+    <string name="overview_disk">Disk</string>
+    <string name="overview_disk_detail">%1$d / %2$d GB</string>
+    <string name="overview_live">Last 5 minutes</string>
+    <string name="overview_live_waiting">Collecting live numbers…</string>
+    <string name="overview_live_unsupported">This server does not report live numbers.</string>
+    <string name="overview_cpu">CPU</string>
+    <string name="overview_network">Network</string>
+    <string name="overview_network_detail">↓ %1$s/s  ↑ %2$s/s</string>
+    <string name="overview_connection">Connection</string>
+    <string name="overview_panel">Panel</string>
+    <string name="overview_token">Token</string>
+    <string name="overview_access">Access</string>
+    <string name="overview_access_read_only">Read-only</string>
+
+    <string name="sites_search">Search %1$d sites</string>
+    <string name="sites_none">The panel manages no sites yet.</string>
+    <string name="sites_no_match">No site matches the search.</string>
+    <string name="site_name">Name</string>
+    <string name="site_root">Root</string>
+    <string name="site_upstream">Upstream</string>
+    <string name="site_database">Database</string>
+    <string name="site_auto_deploy">Auto deploy</string>
+    <string name="site_auto_deploy_on">On, branch %1$s</string>
+    <string name="site_backup">Last backup %1$s (%2$s)</string>
+    <string name="site_created">Added</string>
+
+    <string name="pm2_online">Online</string>
+    <string name="pm2_stopped">Stopped</string>
+    <string name="pm2_errored">Errored</string>
+    <string name="pm2_unreadable">Could not read these users</string>
+    <string name="pm2_none">No PM2 processes.</string>
+    <string name="pm2_stats">CPU %1$s%% · %2$s · %3$d restarts</string>
+    <string name="pm2_up_since">Up since %1$s</string>
+
+    <string name="updates_kernel">Kernel and reboots</string>
+    <string name="updates_running">Running</string>
+    <string name="updates_latest">Installed latest</string>
+    <string name="updates_livepatch">Livepatch</string>
+    <string name="updates_auto">Automatic updates</string>
+    <string name="updates_auto_missing">Not installed</string>
+    <string name="updates_scheduled_reboot">Scheduled reboot</string>
+    <string name="updates_checked">Checked</string>
+    <string name="updates_reboot_risks">PM2 apps that would not come back after a reboot</string>
+    <string name="updates_risk_no_startup">%1$d online, no startup unit</string>
+    <string name="updates_risk_unsaved">%1$d online, process list not saved</string>
+    <string name="updates_restart_services">Services that need a restart</string>
+    <string name="updates_up_to_date">Everything is up to date.</string>
+    <string name="updates_kernel_pending">New kernel waiting</string>
+    <string name="updates_reboot_required">A reboot is required to finish updates.</string>
+    <string name="updates_tag_security">Security</string>
+    <string name="updates_tag_kernel">Kernel</string>
+    <plurals name="updates_packages">
+        <item quantity="one">%1$d package can be updated</item>
+        <item quantity="other">%1$d packages can be updated</item>
+    </plurals>
+    <plurals name="updates_security">
+        <item quantity="one">%1$d security update</item>
+        <item quantity="other">%1$d security updates</item>
+    </plurals>
+    <plurals name="updates_cves">
+        <item quantity="one">%1$d CVE</item>
+        <item quantity="other">%1$d CVEs</item>
+    </plurals>
+
+    <string name="activity_all">All</string>
+    <string name="activity_failures">Failures</string>
+    <string name="activity_none">No activity recorded.</string>
+</resources>

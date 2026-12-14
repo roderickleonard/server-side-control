@@ -379,6 +379,8 @@ func (a *App) handleSettings(w http.ResponseWriter, r *http.Request) {
 	} else if data.RequestError == "" {
 		data.RequestError = "Passkey list could not be loaded: " + err.Error()
 	}
+	data.CanManageAPITokens = a.isPanelAdmin(r.Context())
+	a.loadAPITokens(r, &data)
 
 	if r.Method == http.MethodGet {
 		a.render(r.Context(), w, r.URL.Path, "settings.html", data)
@@ -518,6 +520,44 @@ func (a *App) handleSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		data.SuccessMessage = "Passkey removed successfully."
 		a.recordAudit(r.Context(), "panel.passkey.delete", identity.Username, "success", map[string]any{"passkey_id": passkeyID})
+	case "create_api_token":
+		if !data.CanManageAPITokens {
+			data.RequestError = "Only the panel admin can create API tokens."
+			break
+		}
+		label := strings.TrimSpace(r.FormValue("api_token_label"))
+		if label == "" || len(label) > 100 {
+			data.RequestError = "Give the token a name of up to 100 characters, such as the phone it is for."
+			break
+		}
+		token, prefix, hash, err := newAPIToken()
+		if err != nil {
+			data.RequestError = "The token could not be generated."
+			break
+		}
+		if err := a.store.CreateAPIToken(r.Context(), identity.Username, label, prefix, hash); err != nil {
+			data.RequestError = "The token could not be saved: " + err.Error()
+			break
+		}
+		data.NewAPIToken = token
+		data.SuccessMessage = "Read-only API token created. Copy it now: it is not shown again."
+		a.recordAudit(r.Context(), "panel.api_token.create", identity.Username, "success", map[string]any{"label": label, "prefix": prefix})
+	case "delete_api_token":
+		if !data.CanManageAPITokens {
+			data.RequestError = "Only the panel admin can revoke API tokens."
+			break
+		}
+		tokenID, err := strconv.ParseInt(strings.TrimSpace(r.FormValue("api_token_id")), 10, 64)
+		if err != nil || tokenID <= 0 {
+			data.RequestError = "Token id is invalid."
+			break
+		}
+		if err := a.store.DeleteAPIToken(r.Context(), identity.Username, tokenID); err != nil {
+			data.RequestError = "The token could not be revoked: " + err.Error()
+			break
+		}
+		data.SuccessMessage = "API token revoked. Apps using it can no longer read the panel."
+		a.recordAudit(r.Context(), "panel.api_token.delete", identity.Username, "success", map[string]any{"token_id": tokenID})
 	case "save_panel_settings":
 		if data.PanelListenAddr == "" {
 			data.RequestError = "Panel listen address is required."
@@ -628,6 +668,7 @@ func (a *App) handleSettings(w http.ResponseWriter, r *http.Request) {
 	if passkeys, err := a.store.ListPanelUserPasskeys(r.Context(), identity.Username); err == nil {
 		data.Passkeys = passkeys
 	}
+	a.loadAPITokens(r, &data)
 	a.render(r.Context(), w, r.URL.Path, "settings.html", data)
 }
 
