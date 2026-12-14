@@ -227,3 +227,105 @@ func TestParseMigrationUsersAndIPs(t *testing.T) {
 		t.Fatalf("format: %s %s", FormatBytes(150<<30), FormatBytes(1536))
 	}
 }
+
+func TestPlanDNSCutoverKeepsMailAndOtherHosts(t *testing.T) {
+	zone := DNSHostedZone{ID: "Z1", Name: "example.com."}
+	zones := map[DNSHostedZone][]DNSRecord{
+		zone: {
+			{Name: "example.com.", Type: "A", TTL: 300, Values: []string{"57.128.72.13"}},
+			{Name: "mail.example.com.", Type: "A", TTL: 300, Values: []string{"57.128.72.13"}},
+			{Name: "relay.example.com.", Type: "A", TTL: 300, Values: []string{"57.128.72.13"}},
+			{Name: "example.com.", Type: "MX", TTL: 300, Values: []string{"10 mail.example.com."}},
+		},
+	}
+	// mail.example.com is also a site (webmail), but it receives mail.
+	plan, manual := PlanDNSCutover(zones, []string{"57.128.72.13"}, nil, "51.75.10.20", []string{"example.com", "mail.example.com"})
+	if len(plan) != 1 || dnsPlainName(plan[0].Name) != "example.com" {
+		t.Fatalf("only the site record moves: %+v", plan)
+	}
+	joined := strings.Join(manual, "\n")
+	if !strings.Contains(joined, "mail.example.com receives mail") || !strings.Contains(joined, "relay.example.com points here but no site") {
+		t.Fatalf("kept records are explained: %v", manual)
+	}
+}
+
+func TestParseUFWStatusIgnoresRulesForOneAddress(t *testing.T) {
+	_, ports := ParseUFWStatus("Status: active\n\nTo                         Action      From\n22                         ALLOW       203.0.113.5\n2222/tcp                   ALLOW IN    Anywhere\n443 (v6)                   ALLOW       Anywhere (v6)\n")
+	if !reflect.DeepEqual(ports, []int{443, 2222}) {
+		t.Fatalf("ports: %v", ports)
+	}
+}
+
+func TestMigrationSiteMatches(t *testing.T) {
+	cases := []struct {
+		here, there int
+		want        bool
+	}{
+		{200, 200, true},
+		{200, 302, true},
+		{301, 200, true},
+		{200, 404, false},
+		{200, 502, false},
+		{200, 0, false},
+		{404, 404, true},
+		{401, 403, true},
+		{404, 200, false},
+		{0, 200, true},
+		{0, 404, true},
+		{502, 200, true},
+		{502, 502, false},
+	}
+	for _, c := range cases {
+		if got := MigrationSiteMatches(c.here, c.there); got != c.want {
+			t.Errorf("here %d there %d: got %v", c.here, c.there, got)
+		}
+	}
+}
+
+func TestPreflightGroupsAndLiveTarget(t *testing.T) {
+	source := sampleSource()
+	source.Groups = []MigrationGroup{{Name: "devs", GID: 1500}, {Name: "web", GID: 1600}}
+	facts := ParseTargetProbe(sampleProbe + "\ngroup=devs:1501\ngroup=other:1600\n")
+	checks := EvaluatePreflight(source, facts, 22)
+	if statusOf(checks, "users") != "fail" {
+		t.Fatalf("GID clashes fail: %+v", checks)
+	}
+	for _, check := range checks {
+		if check.ID == "users" && (!strings.Contains(check.Detail, "group devs has GID 1501") || !strings.Contains(check.Detail, "GID 1600 belongs to group other")) {
+			t.Fatalf("detail: %s", check.Detail)
+		}
+	}
+	live := ParseTargetProbe(sampleProbe + "\nmigration_live=2026-12-20 10:00 UTC\n")
+	if statusOf(EvaluatePreflight(sampleSource(), live, 22), "live") != "fail" {
+		t.Fatal("a target that already serves the sites must not be overwritten")
+	}
+	if statusOf(EvaluatePreflight(sampleSource(), ParseTargetProbe(sampleProbe), 22), "live") != "" {
+		t.Fatal("no live check for a fresh server")
+	}
+	groups := ParseMigrationGroups("root:x:0:\nsudo:x:27:ubuntu\nubuntu:x:1000:\nweb:x:1600:a,b\nnogroup:x:65534:\n")
+	if !reflect.DeepEqual(groups, []MigrationGroup{{Name: "ubuntu", GID: 1000}, {Name: "web", GID: 1600}}) {
+		t.Fatalf("groups: %+v", groups)
+	}
+}
+
+func TestMigrationOtherPackages(t *testing.T) {
+	manual := strings.Fields("age apt-transport-https base-files bash clamav-daemon cloud-init grub-efi-amd64 linux-generic mysql-server-8.0 nginx openjdk-21-jre-headless openssh-server postfix python3-jinja2 rspamd ubuntu-server xsltproc zfsutils-linux")
+	if got := MigrationOtherPackages(manual); !reflect.DeepEqual(got, []string{"age", "clamav-daemon", "openjdk-21-jre-headless", "postfix", "rspamd", "xsltproc"}) {
+		t.Fatalf("other packages: %v", got)
+	}
+	if got := FilterMigrationPackages(manual); !reflect.DeepEqual(got, []string{"mysql-server-8.0", "nginx"}) {
+		t.Fatalf("moved packages: %v", got)
+	}
+	source := sampleSource()
+	source.OtherPackages = []string{"postfix"}
+	if statusOf(EvaluatePreflight(source, ParseTargetProbe(sampleProbe), 22), "packages") != "warn" {
+		t.Fatal("packages left behind are reported")
+	}
+}
+
+func TestParseLocalIPv4KeepsPrivateAddresses(t *testing.T) {
+	got := ParseLocalIPv4("1: lo    inet 127.0.0.1/8 scope host lo\n2: ens5    inet 172.31.5.9/20 scope global dynamic ens5\n3: eth1    inet 57.128.72.13/32 scope global eth1\n2: ens5    inet6 2001:db8::1/64 scope global\n")
+	if !reflect.DeepEqual(got, []string{"172.31.5.9", "57.128.72.13"}) {
+		t.Fatalf("local v4: %v", got)
+	}
+}

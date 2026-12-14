@@ -26,7 +26,14 @@ type MigrationDeps struct {
 	MySQLDefaultsFile string
 }
 
-const migrationMarker = "/var/lib/server-side-control-migrated-from"
+const (
+	migrationMarker = "/var/lib/server-side-control-migrated-from"
+	// migrationLiveMarker is written on the new server once DNS points there.
+	migrationLiveMarker = "/var/lib/server-side-control-migration-live"
+)
+
+// migrationPanelMySQLConfigs hold the MySQL tuning the panel manages.
+var migrationPanelMySQLConfigs = []string{"/etc/mysql/conf.d/server-side-control.cnf", "/etc/mysql/mysql.conf.d/zzz-server-side-control.cnf"}
 
 var migrationSystemDBUsers = []string{"mysql.sys", "mysql.session", "mysql.infoschema", "debian-sys-maint"}
 
@@ -170,6 +177,7 @@ ip -4 -o addr show scope global 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | s
 getent passwd | awk -F: '$3>=1000 && $3<65534 {print "user="$1":"$3}'
 getent group | awk -F: '$3>=1000 && $3<65534 {print "group="$1":"$3}'
 [ -r ` + migrationMarker + ` ] && echo "migrated_from=$(cat ` + migrationMarker + ` 2>/dev/null || sudo -n cat ` + migrationMarker + `)"
+[ -e ` + migrationLiveMarker + ` ] && echo "migration_live=$(cat ` + migrationLiveMarker + ` 2>/dev/null || echo yes)"
 true
 `
 
@@ -231,6 +239,7 @@ func CollectSourceInventory(ctx context.Context, deps MigrationDeps) (SourceInve
 	inv.UsedBytes = migrationUsedBytes(ctx)
 	if addrs, err := commandOutput(ctx, 5*time.Second, "ip", "-o", "addr", "show", "scope", "global"); err == nil {
 		inv.IPv4, inv.IPv6 = ParseIPAddrs(addrs)
+		inv.LocalIPv4 = ParseLocalIPv4(addrs)
 	}
 	if passwd, err := os.ReadFile("/etc/passwd"); err == nil {
 		inv.Users = ParseMigrationUsers(string(passwd))
@@ -257,7 +266,9 @@ func CollectSourceInventory(ctx context.Context, deps MigrationDeps) (SourceInve
 	}
 	if manual, err := commandOutput(ctx, 20*time.Second, "apt-mark", "showmanual"); err == nil {
 		inv.Packages = FilterMigrationPackages(strings.Split(manual, "\n"))
+		inv.OtherPackages = MigrationOtherPackages(strings.Split(manual, "\n"))
 	}
+	inv.Groups = migrationGroups()
 	if users, err := pm2Users(); err == nil {
 		for _, user := range users {
 			inv.PM2Users = append(inv.PM2Users, user.name)
@@ -272,6 +283,15 @@ func CollectSourceInventory(ctx context.Context, deps MigrationDeps) (SourceInve
 	}
 	inv.Paths = migrationCopyPaths(inv)
 	return inv, nil
+}
+
+// migrationGroups lists the regular groups that are recreated there.
+func migrationGroups() []MigrationGroup {
+	content, err := os.ReadFile("/etc/group")
+	if err != nil {
+		return nil
+	}
+	return ParseMigrationGroups(string(content))
 }
 
 func parseOSRelease(content string) map[string]string {
@@ -439,7 +459,10 @@ func CollectMigrationPreflight(ctx context.Context, target MigrationTarget, deps
 	}
 	result := MigrationPreflight{Target: target, TargetFacts: facts, Source: source}
 	result.Checks = EvaluatePreflight(source, migrationTargetForChecks(facts), target.Port)
-	if facts.Extra["migrated_from"] == machineID() && machineID() != "" {
+	if keys := migrationHostKeys(ctx, target); len(keys) > 0 {
+		result.Checks = append(result.Checks, PreflightCheck{ID: "hostkey", Label: "SSH host key", Detail: "The panel trusts " + strings.Join(keys, ", ") + ". Compare it with `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on the new server before you start.", Status: "ok"})
+	}
+	if facts.Extra["migrated_from"] == machineID() && machineID() != "" && facts.Extra["migration_live"] == "" {
 		result.Checks = append(result.Checks, PreflightCheck{ID: "resume", Label: "Earlier attempt", Detail: "This server was the target of an earlier migration from here; running again updates it.", Status: "ok"})
 	}
 	result.SuggestedIP = suggestTargetIP(target.Host, facts.IPv4)
@@ -461,6 +484,22 @@ func migrationTargetForChecks(facts TargetFacts) TargetFacts {
 		facts.Listening = nil
 	}
 	return facts
+}
+
+// migrationHostKeys returns the fingerprints the panel stored for the target.
+func migrationHostKeys(ctx context.Context, target MigrationTarget) []string {
+	output, err := commandOutput(ctx, 10*time.Second, "ssh-keygen", "-l", "-F", migrationKnownHostsName(target), "-f", MigrationKnownHosts)
+	if err != nil {
+		return nil
+	}
+	var keys []string
+	for _, line := range strings.Split(output, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) >= 3 && strings.HasPrefix(fields[2], "SHA256:") {
+			keys = append(keys, fields[1]+" "+fields[2])
+		}
+	}
+	return keys
 }
 
 func migrationKnownHostsName(target MigrationTarget) string {
@@ -521,6 +560,10 @@ type migrationDNSState struct {
 	Items     []DNSPlanItem `json:"items"`
 	LoweredAt int64         `json:"lowered_at"`
 	Switched  bool          `json:"switched"`
+	// Verified is set once the final sync ran and every site answered on the
+	// new server after it; only then may DNS point there.
+	Verified bool            `json:"verified"`
+	Target   MigrationTarget `json:"target"`
 }
 
 func migrationDNSStatePath(jobID string) string {
@@ -588,6 +631,9 @@ func SwitchMigrationDNS(jobID string, rollback bool, dns DNSManager) (string, er
 	if len(state.Items) == 0 {
 		return "", errors.New("no Route 53 records point at this server")
 	}
+	if !rollback && !state.Verified {
+		return "", errors.New("this migration did not finish its final sync and site check, so the new server may be missing data; run the migration again and switch when it succeeds")
+	}
 	var log strings.Builder
 	mode := "switch"
 	if rollback {
@@ -598,7 +644,24 @@ func SwitchMigrationDNS(jobID string, rollback bool, dns DNSManager) (string, er
 	if saveErr := saveMigrationDNSState(jobID, state); saveErr != nil && err == nil {
 		err = saveErr
 	}
+	if state.Target.Host != "" && (state.Switched || rollback) {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if markErr := markMigrationLive(ctx, migrationSSH{target: state.Target, strict: true}, state.Switched); markErr != nil {
+			fmt.Fprintf(&log, "Could not update the marker on the new server: %v\n", markErr)
+		}
+	}
 	return log.String(), err
+}
+
+// markMigrationLive records on the new server whether DNS points there, so a
+// later migration run does not overwrite the data it collects once live.
+func markMigrationLive(ctx context.Context, ssh migrationSSH, live bool) error {
+	script := "rm -f " + migrationLiveMarker + "\n"
+	if live {
+		script = "date -u '+%Y-%m-%d %H:%M UTC' > " + migrationLiveMarker + "\n"
+	}
+	return ssh.script(ctx, nil, script)
 }
 
 // ── The migration job ──
@@ -627,13 +690,15 @@ type migrationRun struct {
 	source SourceInventory
 	dns    migrationDNSState
 	dnsOn  bool
+	// databasesCopied is set after the first database pass.
+	databasesCopied bool
 }
 
 func (m *migrationRun) run(ctx context.Context) (err error) {
 	jc := m.jc
 	defer func() {
 		// Put TTLs back if we lowered them but never switched.
-		if m.dnsOn && m.dns.LoweredAt > 0 && !m.dns.Switched {
+		if m.dnsOn && !m.dns.Switched {
 			jc.Logf("\nRestoring the original DNS TTLs (records still point here)\n")
 			_ = applyDNS(m.deps.DNS, m.dns.Items, "restore", jc.Log)
 		}
@@ -644,7 +709,7 @@ func (m *migrationRun) run(ctx context.Context) (err error) {
 		return err
 	}
 
-	m.dns = migrationDNSState{NewIP: m.spec.NewIP}
+	m.dns = migrationDNSState{NewIP: m.spec.NewIP, Target: m.spec.Target}
 	plan, manual, dnsErr := migrationDNSPlan(m.deps.DNS, m.source, m.spec.NewIP)
 	m.dns.Items = plan
 	if err := saveMigrationDNSState(jc.ID, m.dns); err != nil {
@@ -655,12 +720,13 @@ func (m *migrationRun) run(ctx context.Context) (err error) {
 			jc.Logf("DNS will not be changed: %v\n", dnsErr)
 		} else if len(plan) > 0 {
 			jc.Step("Lowering DNS TTLs")
-			if err := applyDNS(m.deps.DNS, plan, "lower", jc.Log); err != nil {
-				return err
-			}
+			// Saved first, so a partial change is still put back.
 			m.dnsOn = true
 			m.dns.LoweredAt = time.Now().Unix()
 			_ = saveMigrationDNSState(jc.ID, m.dns)
+			if err := applyDNS(m.deps.DNS, plan, "lower", jc.Log); err != nil {
+				return err
+			}
 		}
 	}
 
@@ -673,7 +739,9 @@ func (m *migrationRun) run(ctx context.Context) (err error) {
 		{"Copying files", func(ctx context.Context) error { return m.copyFiles(ctx, false) }},
 		{"Copying databases", m.copyDatabases},
 		{"Copying database users", m.copyDatabaseUsers},
-		{"Starting services", m.startServices},
+		// Only what serves the sites runs now; cron, queue workers and the
+		// panel start after the final sync, so nothing runs twice.
+		{"Starting the sites on the new server", func(ctx context.Context) error { return m.startServices(ctx, false) }},
 	}
 	for _, step := range steps {
 		if err := ctx.Err(); err != nil {
@@ -686,9 +754,20 @@ func (m *migrationRun) run(ctx context.Context) (err error) {
 	}
 
 	jc.Step("Checking every site on the new server")
-	failures := m.verifySites(ctx)
-	if len(failures) > 0 {
-		return fmt.Errorf("%d sites did not answer on the new server (%s); DNS was not changed. Fix them there, then run the migration again or use Switch DNS", len(failures), strings.Join(failures, ", "))
+	if failures := m.verifySites(ctx, 3); len(failures) > 0 {
+		return fmt.Errorf("%d sites did not answer on the new server as they do here (%s); DNS was not changed. Fix them there, then run the migration again", len(failures), strings.Join(failures, ", "))
+	}
+
+	jc.Step("Pausing the apps on the new server")
+	if err := m.pauseApps(ctx); err != nil {
+		return err
+	}
+	if m.dnsOn {
+		// Wait before the final sync, so the switch follows it right away.
+		m.waitForTTL(ctx)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 	}
 
 	jc.Step("Final sync of files and databases")
@@ -698,10 +777,24 @@ func (m *migrationRun) run(ctx context.Context) (err error) {
 	if err := m.copyDatabases(ctx); err != nil {
 		return fmt.Errorf("final database sync: %w", err)
 	}
+	if err := m.copyDatabaseUsers(ctx); err != nil {
+		return fmt.Errorf("final database user sync: %w", err)
+	}
+
+	jc.Step("Starting every service on the new server")
+	if err := m.startServices(ctx, true); err != nil {
+		return err
+	}
+	if failures := m.verifySites(ctx, 2); len(failures) > 0 {
+		return fmt.Errorf("%d sites stopped answering after the final sync (%s); DNS was not changed", len(failures), strings.Join(failures, ", "))
+	}
+	m.dns.Verified = true
+	if err := saveMigrationDNSState(jc.ID, m.dns); err != nil {
+		return fmt.Errorf("save DNS plan: %w", err)
+	}
 
 	if m.dnsOn {
 		jc.Step("Switching DNS to the new server")
-		m.waitForTTL(ctx)
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -710,6 +803,9 @@ func (m *migrationRun) run(ctx context.Context) (err error) {
 		}
 		m.dns.Switched = true
 		_ = saveMigrationDNSState(jc.ID, m.dns)
+		if err := markMigrationLive(ctx, m.ssh, true); err != nil {
+			jc.Logf("Could not mark the new server as live: %v\n", err)
+		}
 	}
 
 	jc.Step("Summary")
@@ -817,7 +913,9 @@ for p in ` + packages + `; do
   if apt-cache show "$p" >/dev/null 2>&1; then want="$want $p"; else echo "  skipped $p (not in apt sources)"; fi
 done
 apt-get install -y -q -o DPkg::Lock::Timeout=600 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold $want || exit 1
-systemctl stop redis-server 2>/dev/null
+# cron and queue workers would run the copied jobs a second time; they start
+# after the final sync.
+systemctl stop redis-server cron supervisor 2>/dev/null
 true
 `
 	return m.ssh.script(ctx, m.jc.Log, script)
@@ -937,6 +1035,11 @@ func (m *migrationRun) copySingleFiles(ctx context.Context) error {
 	if _, err := os.Stat("/etc/systemd/system/server-side-control.service"); err == nil {
 		files = append(files, "/etc/systemd/system/server-side-control.service")
 	}
+	for _, path := range migrationPanelMySQLConfigs {
+		if _, err := os.Stat(path); err == nil {
+			files = append(files, path)
+		}
+	}
 	entries, _ := os.ReadDir("/usr/bin")
 	for _, entry := range entries {
 		if entry.Type()&os.ModeSymlink == 0 {
@@ -999,9 +1102,15 @@ func (m *migrationRun) pipeSQL(ctx context.Context, producer *exec.Cmd, stdin io
 }
 
 func (m *migrationRun) copyDatabases(ctx context.Context) error {
-	if err := m.ssh.script(ctx, m.jc.Log, "systemctl enable --now mysql >/dev/null 2>&1; systemctl is-active --quiet mysql"); err != nil {
-		return errors.New("MySQL is not running on the new server")
+	// The first pass restarts MySQL so the copied panel settings apply.
+	start := "systemctl enable mysql >/dev/null 2>&1; systemctl restart mysql; systemctl is-active --quiet mysql"
+	if m.databasesCopied {
+		start = "systemctl enable --now mysql >/dev/null 2>&1; systemctl is-active --quiet mysql"
 	}
+	if err := m.ssh.script(ctx, m.jc.Log, start); err != nil {
+		return errors.New("MySQL is not running on the new server; check /var/log/mysql/error.log there")
+	}
+	m.databasesCopied = true
 	for _, db := range m.source.Databases {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -1011,7 +1120,7 @@ func (m *migrationRun) copyDatabases(ctx context.Context) error {
 		if _, err := os.Stat(m.deps.MySQLDefaultsFile); err == nil && m.deps.MySQLDefaultsFile != "" {
 			args = append(args, "--defaults-extra-file="+m.deps.MySQLDefaultsFile)
 		}
-		args = append(args, "--single-transaction", "--quick", "--routines", "--triggers", "--events", "--set-gtid-purged=OFF", "--no-tablespaces", "--databases", db.Name)
+		args = append(args, "--single-transaction", "--quick", "--routines", "--triggers", "--events", "--hex-blob", "--max-allowed-packet=1G", "--set-gtid-purged=OFF", "--no-tablespaces", "--databases", db.Name)
 		dump := exec.CommandContext(ctx, "mysqldump", args...)
 		if err := m.pipeSQL(ctx, dump, nil); err != nil {
 			return fmt.Errorf("%s: %w", db.Name, err)
@@ -1039,7 +1148,7 @@ func (m *migrationRun) copyDatabaseUsers(ctx context.Context) error {
 			return fmt.Errorf("read grants of %s@%s: %w", user[0], user[1], err)
 		}
 		statement := strings.TrimSpace(create)
-		if user[0] == "root" {
+		if user[0] == "root" && user[1] == "localhost" {
 			// Root is altered last, so the socket login keeps working until then.
 			if rest, ok := strings.CutPrefix(statement, "CREATE USER"); ok {
 				fmt.Fprintf(&root, "ALTER USER%s;\n", rest)
@@ -1066,10 +1175,13 @@ func (m *migrationRun) nginxIP() string {
 	return m.facts.IPv4[0]
 }
 
-func (m *migrationRun) startServices(ctx context.Context) error {
+func (m *migrationRun) startServices(ctx context.Context, final bool) error {
 	var script strings.Builder
 	script.WriteString("set +e\nfailed=0\nrun() { \"$@\" || { echo \"  ! failed: $*\"; failed=1; }; }\n")
-	for _, oldIP := range m.source.IPv4 {
+	for _, oldIP := range m.source.LocalIPv4 {
+		if oldIP == m.nginxIP() || oldIP == m.spec.NewIP {
+			continue
+		}
 		escaped := strings.ReplaceAll(oldIP, ".", `\.`)
 		fmt.Fprintf(&script, "grep -rlF %s /etc/nginx 2>/dev/null | xargs -r sed -i 's/\\b%s\\b/%s/g'\n", shellQuote(oldIP), escaped, m.nginxIP())
 		fmt.Fprintf(&script, "[ -f /etc/server-side-control/panel.env ] && sed -i 's/\\b%s\\b/%s/g' /etc/server-side-control/panel.env\n", escaped, m.spec.NewIP)
@@ -1084,9 +1196,7 @@ for dir in /etc/php/*/fpm; do
   run systemctl restart php$v-fpm
 done
 if systemctl cat redis-server >/dev/null 2>&1; then run systemctl enable redis-server --quiet; run systemctl restart redis-server; fi
-if systemctl cat supervisor >/dev/null 2>&1; then run systemctl enable supervisor --quiet; run systemctl restart supervisor; fi
-systemctl restart cron
-if nginx -t; then run systemctl enable nginx --quiet; run systemctl restart nginx; else echo "  ! nginx config test failed"; failed=1; fi
+if nginx -t; then run systemctl enable nginx --quiet; run systemctl restart nginx; else echo "  ! nginx config test failed"; exit 3; fi
 for unit in /etc/systemd/system/pm2-*.service; do
   [ -f "$unit" ] || continue
   name=$(basename "$unit")
@@ -1109,24 +1219,55 @@ done
 			continue
 		}
 		// Apps that had no boot service here get one there.
-		fmt.Fprintf(&script, "if command -v pm2 >/dev/null; then sudo -u %s -H pm2 resurrect >/dev/null 2>&1; run pm2 startup systemd -u %s --hp %s >/dev/null; run systemctl enable pm2-%s --quiet; echo '  %s: PM2 apps started and set to start on boot'; fi\n",
-			user.name, user.name, shellQuote(user.home), user.name, user.name)
+		// The unit made on the first pass is restarted above on the next one.
+		fmt.Fprintf(&script, "if command -v pm2 >/dev/null && [ ! -f /etc/systemd/system/pm2-%s.service ]; then sudo -u %s -H pm2 resurrect >/dev/null 2>&1; run pm2 startup systemd -u %s --hp %s >/dev/null; run systemctl enable pm2-%s --quiet; echo '  %s: PM2 apps started and set to start on boot'; fi\n",
+			user.name, user.name, user.name, shellQuote(user.home), user.name, user.name)
 	}
-	if m.source.FirewallOn && containsInt(m.source.FirewallSSH, m.spec.Target.Port) {
-		script.WriteString("command -v ufw >/dev/null && run ufw --force enable\n")
+	if final {
+		script.WriteString(`if systemctl cat supervisor >/dev/null 2>&1; then run systemctl enable supervisor --quiet; run systemctl restart supervisor; fi
+run systemctl enable cron --quiet
+run systemctl restart cron
+`)
+		if m.source.FirewallOn && containsInt(m.source.FirewallSSH, m.spec.Target.Port) {
+			script.WriteString("command -v ufw >/dev/null && run ufw --force enable\n")
+		}
+		script.WriteString("if systemctl cat server-side-control >/dev/null 2>&1; then run systemctl enable server-side-control --quiet; run systemctl restart server-side-control; fi\n")
 	}
-	script.WriteString("if systemctl cat server-side-control >/dev/null 2>&1; then run systemctl enable server-side-control --quiet; run systemctl restart server-side-control; fi\n")
 	script.WriteString("exit $failed\n")
 	if err := m.ssh.script(ctx, m.jc.Log, script.String()); err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) && exitErr.ExitCode() == 3 {
+			return errors.New("nginx rejected the copied configuration on the new server (see `nginx -t` above)")
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		m.jc.Logf("Some services reported errors; the site check below shows whether that matters.\n")
 	}
 	return nil
 }
 
-// verifySites asks every site on the new server, three rounds at most.
-func (m *migrationRun) verifySites(ctx context.Context) []string {
+// pauseApps stops the PM2 apps on the new server until the final sync is in,
+// so their jobs do not run there while this server is still live.
+func (m *migrationRun) pauseApps(ctx context.Context) error {
+	script := `for unit in /etc/systemd/system/pm2-*.service; do
+  [ -f "$unit" ] || continue
+  systemctl stop "$(basename "$unit")" && echo "  stopped $(basename "$unit")"
+done
+true
+`
+	return m.ssh.script(ctx, m.jc.Log, script)
+}
+
+// verifySites asks every site on the new server and compares the answer
+// with this server's; it returns the sites that still differ.
+func (m *migrationRun) verifySites(ctx context.Context, rounds int) []string {
 	pending := append([]string(nil), m.source.Domains...)
-	for round := 1; round <= 3 && len(pending) > 0; round++ {
+	var sourceCodes map[string]int
+	if len(m.source.LocalIPv4) > 0 {
+		sourceCodes = m.probeSites(ctx, pending, m.source.LocalIPv4[0])
+	}
+	for round := 1; round <= rounds && len(pending) > 0; round++ {
 		if round > 1 {
 			m.jc.Logf("Waiting 20 seconds before asking %d sites again\n", len(pending))
 			select {
@@ -1135,14 +1276,14 @@ func (m *migrationRun) verifySites(ctx context.Context) []string {
 			case <-time.After(20 * time.Second):
 			}
 		}
-		results := m.probeSites(ctx, pending)
+		results := m.probeSites(ctx, pending, m.spec.NewIP)
 		var next []string
 		for _, domain := range pending {
-			code := results[domain]
-			if MigrationSiteOK(code) {
-				m.jc.Logf("  ok   %-40s %d\n", domain, code)
-			} else if round == 3 {
-				m.jc.Logf("  FAIL %-40s %d\n", domain, code)
+			code, here := results[domain], sourceCodes[domain]
+			if MigrationSiteMatches(here, code) {
+				m.jc.Logf("  ok   %-40s %d (here %d)\n", domain, code, here)
+			} else if round == rounds {
+				m.jc.Logf("  FAIL %-40s %d (here %d)\n", domain, code, here)
 				next = append(next, domain)
 			} else {
 				next = append(next, domain)
@@ -1153,7 +1294,7 @@ func (m *migrationRun) verifySites(ctx context.Context) []string {
 	return pending
 }
 
-func (m *migrationRun) probeSites(ctx context.Context, domains []string) map[string]int {
+func (m *migrationRun) probeSites(ctx context.Context, domains []string, ip string) map[string]int {
 	results := map[string]int{}
 	var mu sync.Mutex
 	work := make(chan string)
@@ -1163,7 +1304,7 @@ func (m *migrationRun) probeSites(ctx context.Context, domains []string) map[str
 		go func() {
 			defer wg.Done()
 			for domain := range work {
-				code := probeSite(ctx, domain, m.spec.NewIP)
+				code := probeSite(ctx, domain, ip)
 				mu.Lock()
 				results[domain] = code
 				mu.Unlock()
@@ -1220,7 +1361,7 @@ func (m *migrationRun) summary(manual []string, dnsErr error) {
 		jc.Logf("DNS was not changed. Use \"Switch DNS\" on the Migration page when you are ready.\n")
 	}
 	if len(manual) > 0 {
-		jc.Logf("Change these by hand at your DNS provider:\n")
+		jc.Logf("DNS notes:\n")
 		for _, line := range manual {
 			jc.Logf("  - %s\n", line)
 		}
@@ -1228,7 +1369,12 @@ func (m *migrationRun) summary(manual []string, dnsErr error) {
 	if len(m.source.Unmanaged) > 0 {
 		jc.Logf("Not moved (the panel does not manage them): %s\n", strings.Join(m.source.Unmanaged, ", "))
 	}
-	jc.Logf("This server was not changed. Data written here after the final sync is not on the new server.\n")
+	if m.dnsOn {
+		jc.Logf("This server was not changed and still runs. Visitors whose resolvers have not seen the change yet still reach it for a few minutes; what they write here is not on the new server.\n")
+		jc.Logf("Cron jobs, queue workers and PM2 apps now run on both servers: stop them here once the new server looks right.\n")
+	} else {
+		jc.Logf("This server was not changed. Data written here from now on is not on the new server: run the migration again right before you switch DNS.\n")
+	}
 }
 
 // ReadMigrationDNSState is used by the panel to show the DNS buttons.

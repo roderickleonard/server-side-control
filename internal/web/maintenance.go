@@ -73,7 +73,22 @@ func (a *App) handleMaintenance(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 	}
+	if jobFinishedRecently(jobs, time.Now(), maintenanceStatusTTL) {
+		// A job that finished while nobody watched it may have changed the
+		// packages; do not show the status cached before it.
+		a.slowCache.delete(maintenanceStatusKey)
+	}
 	a.render(r.Context(), w, r.URL.Path, "maintenance.html", data)
+}
+
+// jobFinishedRecently says whether a job ended within the last window.
+func jobFinishedRecently(jobs []system.JobStatus, now time.Time, window time.Duration) bool {
+	for _, job := range jobs {
+		if job.FinishedAt > 0 && now.Sub(time.Unix(job.FinishedAt, 0)) < window {
+			return true
+		}
+	}
+	return false
 }
 
 func (a *App) listJobs(ctx context.Context) ([]system.JobStatus, error) {

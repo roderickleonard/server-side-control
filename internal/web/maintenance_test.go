@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/kaganyegin/server-side-control/internal/auth"
+	"github.com/kaganyegin/server-side-control/internal/system"
 )
 
 func contextAs(username string, provider string) context.Context {
@@ -160,5 +161,17 @@ func TestSessionMiddlewareEndsSessionsWithoutPanelAccess(t *testing.T) {
 	app.cfg.PAMAllowedUsers = []string{"meetly"}
 	if recorder, _ := request(auth.Identity{Username: "meetly", AuthProvider: "pam"}); !reached {
 		t.Fatalf("a listed Linux account keeps access: %d", recorder.Code)
+	}
+}
+
+func TestJobFinishedRecently(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	jobs := []system.JobStatus{{ID: "a", FinishedAt: now.Add(-10 * time.Minute).Unix()}, {ID: "b"}}
+	if jobFinishedRecently(jobs, now, 5*time.Minute) {
+		t.Fatal("an old job and a running one do not clear the cache")
+	}
+	jobs = append(jobs, system.JobStatus{ID: "c", FinishedAt: now.Add(-2 * time.Minute).Unix()})
+	if !jobFinishedRecently(jobs, now, 5*time.Minute) {
+		t.Fatal("a job that just finished clears the cache")
 	}
 }

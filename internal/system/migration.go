@@ -30,7 +30,10 @@ var (
 	migrationUserPattern = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)
 	// migrationPackagePattern selects the manually installed packages the new
 	// server needs for the services the panel runs.
-	migrationPackagePattern = regexp.MustCompile(`^(nginx|nginx-[a-z0-9.+-]+|libnginx-mod-[a-z0-9.+-]+|mysql-server|mysql-client|php[0-9.]*-[a-z0-9.+-]+|php[0-9.]*|redis-server|redis-tools|supervisor|certbot|python3-certbot-[a-z0-9-]+|nodejs|npm|git|rsync|ufw|acl|zip|unzip|composer|curl|cron|imagemagick|ffmpeg|memcached|jq|sqlite3|build-essential|libpam0g-dev|python3-pip|python3-venv)$`)
+	migrationPackagePattern = regexp.MustCompile(`^(nginx|nginx-[a-z0-9.+-]+|libnginx-mod-[a-z0-9.+-]+|mysql-server|mysql-client|mysql-server-[0-9.]+|mysql-client-[0-9.]+|php[0-9.]*-[a-z0-9.+-]+|php[0-9.]*|redis-server|redis-tools|supervisor|certbot|python3-certbot-[a-z0-9-]+|nodejs|npm|git|rsync|ufw|acl|zip|unzip|composer|curl|cron|imagemagick|ffmpeg|memcached|jq|sqlite3|build-essential|libpam0g-dev|python3-pip|python3-venv)$`)
+	// migrationBasePackages are part of every Ubuntu install or tied to the
+	// old machine's hardware and boot; they are not reported as left behind.
+	migrationBasePackages = regexp.MustCompile(`^(base-files|bash|bsdutils|coreutils|dash|diffutils|findutils|grep|gzip|hostname|init|login|ncurses-.*|util-linux|sed|tar|ubuntu-.*|linux-.*|grub-.*|shim-.*|efibootmgr|cloud-.*|zfs.*|lvm2|mdadm|open-iscsi|openssh-.*|ssh-import-id|ca-certificates|apt-transport-https|software-properties-common|lsb-release|eatmydata|libeatmydata1|lib.*|python3?-.*|fonts-.*|fontconfig|netplan.*|systemd.*|udev|sudo|tzdata|locales|language-pack-.*|snapd|ifupdown|isc-dhcp-.*|wget|vim.*|nano|less|htop|screen|tmux|bash-completion|man-db|apparmor|rsyslog|logrotate|unattended-upgrades|needrestart|ufw)$`)
 )
 
 // MigrationTarget is where the server is moved to.
@@ -117,6 +120,12 @@ type MigrationUser struct {
 	Shell string `json:"shell"`
 }
 
+// MigrationGroup is a Linux group that is recreated with the same GID.
+type MigrationGroup struct {
+	Name string `json:"name"`
+	GID  int    `json:"gid"`
+}
+
 // MigrationDatabase is a MySQL schema that is copied.
 type MigrationDatabase struct {
 	Name  string `json:"name"`
@@ -125,29 +134,35 @@ type MigrationDatabase struct {
 
 // SourceInventory is what will be moved.
 type SourceInventory struct {
-	Hostname     string              `json:"hostname"`
-	OSID         string              `json:"os_id"`
-	OSVersion    string              `json:"os_version"`
-	OSName       string              `json:"os_name"`
-	Arch         string              `json:"arch"`
-	CPUs         int                 `json:"cpus"`
-	MemoryMB     int64               `json:"memory_mb"`
-	UsedBytes    int64               `json:"used_bytes"`
-	IPv4         []string            `json:"ipv4"`
-	IPv6         []string            `json:"ipv6"`
-	Users        []MigrationUser     `json:"users"`
-	Databases    []MigrationDatabase `json:"databases"`
-	DBUsers      int                 `json:"db_users"`
-	Domains      []string            `json:"domains"`
-	SiteRoots    []string            `json:"site_roots"`
-	Paths        []string            `json:"paths"`
-	Packages     []string            `json:"packages"`
-	PM2Users     []string            `json:"pm2_users"`
-	Services     []string            `json:"services"`
-	Unmanaged    []string            `json:"unmanaged"`
-	FirewallOn   bool                `json:"firewall_on"`
-	FirewallSSH  []int               `json:"firewall_ssh_ports"`
-	MySQLAdminOK bool                `json:"mysql_admin_ok"`
+	Hostname  string   `json:"hostname"`
+	OSID      string   `json:"os_id"`
+	OSVersion string   `json:"os_version"`
+	OSName    string   `json:"os_name"`
+	Arch      string   `json:"arch"`
+	CPUs      int      `json:"cpus"`
+	MemoryMB  int64    `json:"memory_mb"`
+	UsedBytes int64    `json:"used_bytes"`
+	IPv4      []string `json:"ipv4"`
+	IPv6      []string `json:"ipv6"`
+	// LocalIPv4 also holds private addresses (a cloud server behind NAT
+	// binds nginx to those); they are rewritten in the copied configs.
+	LocalIPv4 []string            `json:"local_ipv4"`
+	Users     []MigrationUser     `json:"users"`
+	Databases []MigrationDatabase `json:"databases"`
+	DBUsers   int                 `json:"db_users"`
+	Domains   []string            `json:"domains"`
+	SiteRoots []string            `json:"site_roots"`
+	Paths     []string            `json:"paths"`
+	Packages  []string            `json:"packages"`
+	// OtherPackages were installed by hand but are not moved.
+	OtherPackages []string         `json:"other_packages"`
+	Groups        []MigrationGroup `json:"groups"`
+	PM2Users      []string         `json:"pm2_users"`
+	Services      []string         `json:"services"`
+	Unmanaged     []string         `json:"unmanaged"`
+	FirewallOn    bool             `json:"firewall_on"`
+	FirewallSSH   []int            `json:"firewall_ssh_ports"`
+	MySQLAdminOK  bool             `json:"mysql_admin_ok"`
 }
 
 // PreflightCheck is one requirement of the new server.
@@ -266,6 +281,10 @@ func EvaluatePreflight(source SourceInventory, target TargetFacts, sshPort int) 
 		checks = append(checks, PreflightCheck{ID: id, Label: label, Detail: detail, Status: status})
 	}
 
+	if live := target.Extra["migration_live"]; live != "" {
+		add("live", "New server already live", "DNS was switched to this server ("+live+"). Running the migration again would overwrite the data written there since; roll DNS back first if you really want to start over.", "fail")
+	}
+
 	if target.Privileged {
 		add("access", "Administrator access", "Connected and can run commands as root.", "ok")
 	} else {
@@ -355,11 +374,22 @@ func EvaluatePreflight(source SourceInventory, target TargetFacts, sshPort int) 
 			}
 		}
 	}
+	for _, group := range source.Groups {
+		if gid, ok := target.Groups[group.Name]; ok && gid != group.GID {
+			conflicts = append(conflicts, fmt.Sprintf("group %s has GID %d there, %d here", group.Name, gid, group.GID))
+			continue
+		}
+		for name, gid := range target.Groups {
+			if gid == group.GID && name != group.Name {
+				conflicts = append(conflicts, fmt.Sprintf("GID %d belongs to group %s there, to %s here", gid, name, group.Name))
+			}
+		}
+	}
 	if len(conflicts) > 0 {
 		sort.Strings(conflicts)
 		add("users", "Linux accounts", "Account IDs clash: "+strings.Join(conflicts, "; ")+".", "fail")
 	} else {
-		add("users", "Linux accounts", fmt.Sprintf("%d accounts will be created with the same IDs.", len(source.Users)), "ok")
+		add("users", "Linux accounts", fmt.Sprintf("%d accounts and %d groups will be created with the same IDs.", len(source.Users), len(source.Groups)), "ok")
 	}
 
 	if source.MySQLAdminOK {
@@ -374,6 +404,10 @@ func EvaluatePreflight(source SourceInventory, target TargetFacts, sshPort int) 
 		} else {
 			add("firewall", "Firewall", fmt.Sprintf("The firewall here does not allow port %d, so its rules are not turned on there (you would be locked out). Copy them by hand.", sshPort), "warn")
 		}
+	}
+
+	if len(source.OtherPackages) > 0 {
+		add("packages", "Packages the panel does not install", "Installed here by hand but not installed there: "+strings.Join(source.OtherPackages, ", ")+". Install and set them up on the new server yourself if you still need them.", "warn")
 	}
 
 	if len(source.Unmanaged) > 0 {
@@ -398,6 +432,23 @@ func PlanDNSCutover(zones map[DNSHostedZone][]DNSRecord, sourceIPv4 []string, so
 	var plan []DNSPlanItem
 	var manual []string
 	covered := map[string]bool{}
+	served := map[string]bool{}
+	for _, domain := range domains {
+		served[strings.ToLower(strings.TrimSuffix(strings.TrimSpace(domain), "."))] = true
+	}
+	mailHosts := map[string]bool{}
+	for _, records := range zones {
+		for _, record := range records {
+			if !strings.EqualFold(record.Type, "MX") {
+				continue
+			}
+			for _, value := range record.Values {
+				if fields := strings.Fields(value); len(fields) == 2 {
+					mailHosts[dnsPlainName(fields[1])] = true
+				}
+			}
+		}
+	}
 	zoneList := make([]DNSHostedZone, 0, len(zones))
 	for zone := range zones {
 		zoneList = append(zoneList, zone)
@@ -412,6 +463,14 @@ func PlanDNSCutover(zones map[DNSHostedZone][]DNSRecord, sourceIPv4 []string, so
 			switch strings.ToUpper(record.Type) {
 			case "A":
 				if !anyIn(record.Values, sourceIPv4) {
+					continue
+				}
+				if mailHosts[name] {
+					manual = append(manual, fmt.Sprintf("Not switched: %s receives mail (MX); mail is not moved, so it keeps pointing here", name))
+					continue
+				}
+				if !dnsServes(name, served) {
+					manual = append(manual, fmt.Sprintf("Not switched: %s points here but no site on this server uses it; what answers there is not moved", name))
 					continue
 				}
 				newValues := make([]string, 0, len(record.Values))
@@ -445,6 +504,22 @@ func PlanDNSCutover(zones map[DNSHostedZone][]DNSRecord, sourceIPv4 []string, so
 func dnsPlainName(name string) string {
 	name = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(name), "."))
 	return strings.ReplaceAll(name, `\052`, "*")
+}
+
+// dnsServes says whether a record name belongs to a site nginx serves; a
+// wildcard record counts when a served name falls under it.
+func dnsServes(name string, served map[string]bool) bool {
+	if served[name] {
+		return true
+	}
+	if parent, ok := strings.CutPrefix(name, "*."); ok {
+		for domain := range served {
+			if _, rest, ok := strings.Cut(domain, "."); ok && rest == parent {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func dnsCovered(domain string, covered map[string]bool) bool {
@@ -553,7 +628,26 @@ func FilterMigrationPackages(manual []string) []string {
 	return out
 }
 
-// ParseUFWStatus reports whether ufw is active and which ports allow SSH.
+// MigrationOtherPackages lists the hand-installed packages that are neither
+// moved nor part of a stock Ubuntu install.
+func MigrationOtherPackages(manual []string) []string {
+	var out []string
+	for _, name := range manual {
+		name = strings.TrimSpace(name)
+		if strings.Contains(name, ":") {
+			name, _, _ = strings.Cut(name, ":")
+		}
+		if name == "" || migrationPackagePattern.MatchString(name) || migrationBasePackages.MatchString(name) || containsString(out, name) {
+			continue
+		}
+		out = append(out, name)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// ParseUFWStatus reports whether ufw is active and which ports allow SSH
+// from anywhere (a rule for one address would lock this server out).
 func ParseUFWStatus(output string) (bool, []int) {
 	active := false
 	var ports []int
@@ -564,7 +658,21 @@ func ParseUFWStatus(output string) (bool, []int) {
 			continue
 		}
 		fields := strings.Fields(line)
-		if len(fields) < 2 || !strings.Contains(line, "ALLOW") {
+		allow := -1
+		for i, field := range fields {
+			if field == "ALLOW" {
+				allow = i
+				break
+			}
+		}
+		if allow < 1 {
+			continue
+		}
+		from := fields[allow+1:]
+		if len(from) > 0 && from[0] == "IN" {
+			from = from[1:]
+		}
+		if len(from) == 0 || from[0] != "Anywhere" {
 			continue
 		}
 		target := fields[0]
@@ -581,6 +689,24 @@ func ParseUFWStatus(output string) (bool, []int) {
 	}
 	sort.Ints(ports)
 	return active, ports
+}
+
+// ParseMigrationGroups picks the regular groups from /etc/group; they are
+// recreated with the same GID.
+func ParseMigrationGroups(content string) []MigrationGroup {
+	var groups []MigrationGroup
+	for _, line := range strings.Split(content, "\n") {
+		fields := strings.Split(strings.TrimSpace(line), ":")
+		if len(fields) < 4 {
+			continue
+		}
+		gid, err := strconv.Atoi(fields[2])
+		if err != nil || gid < 1000 || gid >= 65534 || !migrationUserPattern.MatchString(fields[0]) {
+			continue
+		}
+		groups = append(groups, MigrationGroup{Name: fields[0], GID: gid})
+	}
+	return groups
 }
 
 // ParseMigrationUsers picks the human accounts from /etc/passwd.
@@ -624,9 +750,43 @@ func ParseIPAddrs(output string) (v4 []string, v6 []string) {
 	return v4, v6
 }
 
+// ParseLocalIPv4 returns every global IPv4 address, private ones included.
+func ParseLocalIPv4(output string) []string {
+	var v4 []string
+	for _, line := range strings.Split(output, "\n") {
+		fields := strings.Fields(line)
+		for i := 0; i+1 < len(fields); i++ {
+			if fields[i] != "inet" {
+				continue
+			}
+			addr, _, _ := strings.Cut(fields[i+1], "/")
+			if ip := net.ParseIP(addr); ip != nil && ip.To4() != nil && !ip.IsLoopback() && !ip.IsLinkLocalUnicast() && !containsString(v4, ip.String()) {
+				v4 = append(v4, ip.String())
+			}
+		}
+	}
+	return v4
+}
+
 // MigrationSiteOK says whether a probe of a site on the new server passed.
 func MigrationSiteOK(code int) bool {
 	return code >= 100 && code < 500
+}
+
+// MigrationSiteMatches compares a site's answer on the new server with its
+// answer here: a site that works here must work there, and a 404 there is
+// only fine when it is a 404 here too.
+func MigrationSiteMatches(source, target int) bool {
+	if target == 0 || target >= 500 {
+		return false
+	}
+	if source == 0 || source >= 500 || source == target {
+		return MigrationSiteOK(target)
+	}
+	if source < 400 {
+		return target < 400
+	}
+	return target >= 400 && target < 500
 }
 
 // FormatBytes renders a byte count for people.

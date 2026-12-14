@@ -96,7 +96,7 @@
                 <td class="actions-col migr-row-actions">
                     <button type="button" class="icon-btn" data-job-open="{{.ID}}" data-job-name="{{.Title}}" title="Show output"><i class="bi bi-terminal"></i></button>
                     {{if .Finished}}
-                    <button type="button" class="btn-cta btn-sm" data-g-dns="{{.ID}}" title="Point the Route 53 records to the new server">Switch DNS</button>
+                    {{if eq .State "succeeded"}}<button type="button" class="btn-cta btn-sm" data-g-dns="{{.ID}}" title="Point the Route 53 records to the new server">Switch DNS</button>{{end}}
                     <button type="button" class="btn-cta btn-sm" data-g-dns="{{.ID}}" data-g-rollback title="Point the Route 53 records back to this server">Roll back DNS</button>
                     {{end}}
                 </td>
