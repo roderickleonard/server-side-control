@@ -99,6 +99,8 @@ type migrationActionRequest struct {
 	Confirm   bool   `json:"confirm"`
 	JobID     string `json:"job_id"`
 	Rollback  bool   `json:"rollback"`
+	// Keep lists the nginx site files that stay on this server.
+	Keep []string `json:"keep"`
 }
 
 func (a *App) handleMigrationAction(w http.ResponseWriter, r *http.Request) {
@@ -130,21 +132,26 @@ func (a *App) runMigrationAction(ctx context.Context, request migrationActionReq
 		if err := target.Normalize(); err != nil {
 			return nil, err
 		}
+		keep, err := system.NormalizeMigrationKeep(request.Keep)
+		if err != nil {
+			return nil, err
+		}
 		if a.helper == nil {
 			return nil, errors.New("the privileged helper is not configured")
 		}
 		callCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 		defer cancel()
 		var preflight system.MigrationPreflight
-		_, err := a.helper.Call(callCtx, "migration.preflight", target, &preflight)
-		a.recordAudit(ctx, "migration.preflight", target.Host, outcomeOf(err), map[string]any{"port": target.Port, "user": target.User})
+		input := map[string]any{"host": target.Host, "port": target.Port, "user": target.User, "keep": keep}
+		_, err = a.helper.Call(callCtx, "migration.preflight", input, &preflight)
+		a.recordAudit(ctx, "migration.preflight", target.Host, outcomeOf(err), map[string]any{"port": target.Port, "user": target.User, "keep": len(keep)})
 		if err != nil {
 			return nil, err
 		}
 		return map[string]any{"preflight": preflight}, nil
 
 	case "start":
-		spec := system.MigrationSpec{Target: target, NewIP: request.NewIP, SwitchDNS: request.SwitchDNS}
+		spec := system.MigrationSpec{Target: target, NewIP: request.NewIP, SwitchDNS: request.SwitchDNS, Keep: request.Keep}
 		if err := spec.Validate(); err != nil {
 			return nil, err
 		}
@@ -162,9 +169,10 @@ func (a *App) runMigrationAction(ctx context.Context, request migrationActionReq
 				"target":     spec.Target,
 				"new_ip":     spec.NewIP,
 				"switch_dns": spec.SwitchDNS,
+				"keep":       spec.Keep,
 			},
 		}, &job)
-		a.recordAudit(ctx, "migration.start", spec.Target.Host, outcomeOf(err), map[string]any{"new_ip": spec.NewIP, "switch_dns": spec.SwitchDNS, "job": job.ID})
+		a.recordAudit(ctx, "migration.start", spec.Target.Host, outcomeOf(err), map[string]any{"new_ip": spec.NewIP, "switch_dns": spec.SwitchDNS, "keep": spec.Keep, "job": job.ID})
 		if err != nil {
 			return nil, err
 		}

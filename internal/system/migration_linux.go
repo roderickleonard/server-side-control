@@ -262,6 +262,7 @@ func CollectSourceInventory(ctx context.Context, deps MigrationDeps) (SourceInve
 
 	if config, err := commandOutput(ctx, 20*time.Second, "nginx", "-T"); err == nil {
 		inv.Domains = ParseNginxServerNames(config)
+		inv.Sites = ParseNginxSites(config)
 		inv.SiteRoots = MigrationCopyRoots(ParseNginxRoots(config))
 	}
 	if manual, err := commandOutput(ctx, 20*time.Second, "apt-mark", "showmanual"); err == nil {
@@ -439,8 +440,12 @@ func migrationDBUsers(ctx context.Context, defaultsFile string) ([][2]string, er
 // ── Preflight ──
 
 // CollectMigrationPreflight connects to the new server and checks it.
-func CollectMigrationPreflight(ctx context.Context, target MigrationTarget, deps MigrationDeps) (MigrationPreflight, error) {
+func CollectMigrationPreflight(ctx context.Context, target MigrationTarget, keep []string, deps MigrationDeps) (MigrationPreflight, error) {
 	if err := target.Normalize(); err != nil {
+		return MigrationPreflight{}, err
+	}
+	keep, err := NormalizeMigrationKeep(keep)
+	if err != nil {
 		return MigrationPreflight{}, err
 	}
 	if _, err := EnsureMigrationKey(ctx); err != nil {
@@ -457,8 +462,15 @@ func CollectMigrationPreflight(ctx context.Context, target MigrationTarget, deps
 	if err != nil {
 		return MigrationPreflight{}, err
 	}
+	source, kept, err := ApplyMigrationKeep(source, keep)
+	if err != nil {
+		return MigrationPreflight{}, err
+	}
 	result := MigrationPreflight{Target: target, TargetFacts: facts, Source: source}
 	result.Checks = EvaluatePreflight(source, migrationTargetForChecks(facts), target.Port)
+	if len(keep) > 0 {
+		result.Checks = append(result.Checks, migrationKeepCheck(keep, kept))
+	}
 	if keys := migrationHostKeys(ctx, target); len(keys) > 0 {
 		result.Checks = append(result.Checks, PreflightCheck{ID: "hostkey", Label: "SSH host key", Detail: "The panel trusts " + strings.Join(keys, ", ") + ". Compare it with `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on the new server before you start.", Status: "ok"})
 	}
@@ -466,7 +478,7 @@ func CollectMigrationPreflight(ctx context.Context, target MigrationTarget, deps
 		result.Checks = append(result.Checks, PreflightCheck{ID: "resume", Label: "Earlier attempt", Detail: "This server was the target of an earlier migration from here; running again updates it.", Status: "ok"})
 	}
 	result.SuggestedIP = suggestTargetIP(target.Host, facts.IPv4)
-	plan, manual, dnsErr := migrationDNSPlan(deps.DNS, source, result.SuggestedIP)
+	plan, manual, dnsErr := migrationDNSPlan(deps.DNS, source, kept, result.SuggestedIP)
 	result.DNS, result.DNSManual = plan, manual
 	if dnsErr != nil {
 		result.DNSError = dnsErr.Error()
@@ -528,14 +540,14 @@ func suggestTargetIP(host string, addrs []string) string {
 	return ""
 }
 
-func migrationDNSPlan(dns DNSManager, source SourceInventory, newIP string) ([]DNSPlanItem, []string, error) {
+func migrationDNSPlan(dns DNSManager, source SourceInventory, kept []string, newIP string) ([]DNSPlanItem, []string, error) {
 	if dns == nil || !dns.Configured() {
-		_, manual := PlanDNSCutover(nil, source.IPv4, source.IPv6, newIP, source.Domains)
+		_, manual := PlanDNSCutover(nil, source.IPv4, source.IPv6, newIP, source.Domains, kept)
 		return nil, manual, errors.New("Route 53 is not set up in the panel; change DNS by hand")
 	}
 	zones, err := dns.ListHostedZones()
 	if err != nil {
-		_, manual := PlanDNSCutover(nil, source.IPv4, source.IPv6, newIP, source.Domains)
+		_, manual := PlanDNSCutover(nil, source.IPv4, source.IPv6, newIP, source.Domains, kept)
 		return nil, manual, fmt.Errorf("read Route 53 zones: %w", err)
 	}
 	records := map[DNSHostedZone][]DNSRecord{}
@@ -549,7 +561,7 @@ func migrationDNSPlan(dns DNSManager, source SourceInventory, newIP string) ([]D
 		}
 		records[zone] = list
 	}
-	plan, manual := PlanDNSCutover(records, source.IPv4, source.IPv6, newIP, source.Domains)
+	plan, manual := PlanDNSCutover(records, source.IPv4, source.IPv6, newIP, source.Domains, kept)
 	return plan, manual, nil
 }
 
@@ -690,6 +702,8 @@ type migrationRun struct {
 	source SourceInventory
 	dns    migrationDNSState
 	dnsOn  bool
+	// kept are the host names that stay on this server.
+	kept []string
 	// databasesCopied is set after the first database pass.
 	databasesCopied bool
 }
@@ -710,7 +724,7 @@ func (m *migrationRun) run(ctx context.Context) (err error) {
 	}
 
 	m.dns = migrationDNSState{NewIP: m.spec.NewIP, Target: m.spec.Target}
-	plan, manual, dnsErr := migrationDNSPlan(m.deps.DNS, m.source, m.spec.NewIP)
+	plan, manual, dnsErr := migrationDNSPlan(m.deps.DNS, m.source, m.kept, m.spec.NewIP)
 	m.dns.Items = plan
 	if err := saveMigrationDNSState(jc.ID, m.dns); err != nil {
 		return fmt.Errorf("save DNS plan: %w", err)
@@ -822,8 +836,15 @@ func (m *migrationRun) check(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	m.facts, m.source = facts, source
+	source, kept, err := ApplyMigrationKeep(source, m.spec.Keep)
+	if err != nil {
+		return err
+	}
+	m.facts, m.source, m.kept = facts, source, kept
 	checks := EvaluatePreflight(source, migrationTargetForChecks(facts), m.spec.Target.Port)
+	if len(m.spec.Keep) > 0 {
+		checks = append(checks, migrationKeepCheck(m.spec.Keep, kept))
+	}
 	for _, check := range checks {
 		mark := "ok  "
 		if check.Status == "warn" {
@@ -1186,6 +1207,12 @@ func (m *migrationRun) startServices(ctx context.Context, final bool) error {
 		fmt.Fprintf(&script, "grep -rlF %s /etc/nginx 2>/dev/null | xargs -r sed -i 's/\\b%s\\b/%s/g'\n", shellQuote(oldIP), escaped, m.nginxIP())
 		fmt.Fprintf(&script, "[ -f /etc/server-side-control/panel.env ] && sed -i 's/\\b%s\\b/%s/g' /etc/server-side-control/panel.env\n", escaped, m.spec.NewIP)
 	}
+	// Sites that stay here are not served there; the next sync brings their
+	// files back and this removes them again.
+	var keepScript strings.Builder
+	for _, file := range m.spec.Keep {
+		fmt.Fprintf(&keepScript, "if [ -e %s ] || [ -L %s ]; then rm -f %s && echo '  not served here: %s'; fi\n", shellQuote(file), shellQuote(file), shellQuote(file), filepath.Base(file))
+	}
 	script.WriteString(`[ -f /etc/server-side-control/panel.env ] && chown root:server-side-control /etc/server-side-control/panel.env && chmod 640 /etc/server-side-control/panel.env
 [ -d /var/lib/server-side-control ] && chown server-side-control:server-side-control /var/lib/server-side-control
 systemctl daemon-reload
@@ -1196,7 +1223,9 @@ for dir in /etc/php/*/fpm; do
   run systemctl restart php$v-fpm
 done
 if systemctl cat redis-server >/dev/null 2>&1; then run systemctl enable redis-server --quiet; run systemctl restart redis-server; fi
-if nginx -t; then run systemctl enable nginx --quiet; run systemctl restart nginx; else echo "  ! nginx config test failed"; exit 3; fi
+`)
+	script.WriteString(keepScript.String())
+	script.WriteString(`if nginx -t; then run systemctl enable nginx --quiet; run systemctl restart nginx; else echo "  ! nginx config test failed"; exit 3; fi
 for unit in /etc/systemd/system/pm2-*.service; do
   [ -f "$unit" ] || continue
   name=$(basename "$unit")
@@ -1353,6 +1382,9 @@ func (m *migrationRun) waitForTTL(ctx context.Context) {
 func (m *migrationRun) summary(manual []string, dnsErr error) {
 	jc := m.jc
 	jc.Logf("The new server %s now serves %d sites.\n", m.spec.NewIP, len(m.source.Domains))
+	if len(m.kept) > 0 {
+		jc.Logf("Stay on this server (not served there, DNS unchanged): %s\n", strings.Join(m.kept, ", "))
+	}
 	if m.dnsOn {
 		jc.Logf("%d Route 53 records point to %s (TTL %d s). Use \"Roll back DNS\" on the Migration page to go back.\n", len(m.dns.Items), m.spec.NewIP, migrationLoweredTTL)
 	} else if dnsErr != nil {

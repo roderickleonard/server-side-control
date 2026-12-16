@@ -23,7 +23,7 @@ func CollectSourceInventory(context.Context, MigrationDeps) (SourceInventory, er
 	return SourceInventory{}, errMigrationUnsupported
 }
 
-func CollectMigrationPreflight(context.Context, MigrationTarget, MigrationDeps) (MigrationPreflight, error) {
+func CollectMigrationPreflight(context.Context, MigrationTarget, []string, MigrationDeps) (MigrationPreflight, error) {
 	return MigrationPreflight{}, errMigrationUnsupported
 }
 

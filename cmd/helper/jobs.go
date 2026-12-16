@@ -175,12 +175,15 @@ func handleMaintenanceAction(cfg config.Config, request system.HelperRequest) {
 		}
 		writeSuccess(map[string]any{"inventory": inventory, "requirements": system.MigrationTargetRequirements(inventory)}, "", nil)
 	case "migration.preflight":
-		var target system.MigrationTarget
-		if err := json.Unmarshal(request.Input, &target); err != nil {
+		var input struct {
+			system.MigrationTarget
+			Keep []string `json:"keep"`
+		}
+		if err := json.Unmarshal(request.Input, &input); err != nil {
 			writeFailure(err, "")
 			return
 		}
-		preflight, err := system.CollectMigrationPreflight(ctx, target, migrationDeps(cfg))
+		preflight, err := system.CollectMigrationPreflight(ctx, input.MigrationTarget, input.Keep, migrationDeps(cfg))
 		writeSuccess(preflight, "", err)
 	case "migration.dns":
 		var input struct {

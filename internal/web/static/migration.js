@@ -12,6 +12,9 @@
     const jobPanel = root.querySelector('[data-g-job-panel]');
     const $ = (name) => root.querySelector('[data-g="' + name + '"]');
     let lastTarget = null;
+    // nginx site files that stay on this server; sent with the check and the start.
+    const keepFiles = new Set();
+    let lastKeep = [];
 
     function el(tag, className, text) {
         const node = document.createElement(tag);
@@ -91,6 +94,8 @@
             box.appendChild(warn);
         }
 
+        renderSites(box, inv.sites || []);
+
         const req = $('requirements');
         req.textContent = '';
         (data.requirements || []).forEach((line) => req.appendChild(el('li', '', line)));
@@ -99,6 +104,53 @@
         $('key-command').textContent = key
             ? "mkdir -p ~/.ssh && chmod 700 ~/.ssh && echo '" + key + "' >> ~/.ssh/authorized_keys"
             : 'The panel could not create its migration key.';
+    }
+
+    // A site whose backend the panel does not move (a service of its own)
+    // would fail the check on the new server; keeping it here avoids that.
+    function renderSites(box, sites) {
+        if (!sites.length) return;
+        const wrap = el('details', 'migr-sites');
+        const summary = el('summary', '', 'Sites that stay on this server');
+        const count = el('span', 'muted', '');
+        summary.appendChild(count);
+        wrap.appendChild(summary);
+        wrap.appendChild(el('p', 'muted maint-copy', 'Tick a site whose app the panel does not move, such as a service of its own. Its files are still copied, but the new server does not serve it, it is not checked there and its DNS stays here.'));
+        const list = el('ul', 'migr-site-list');
+        const updateCount = () => {
+            count.textContent = keepFiles.size ? ' · ' + keepFiles.size + ' kept' : '';
+        };
+        sites.forEach((site) => {
+            const item = el('li');
+            const label = el('label', 'checkbox-row compact');
+            const input = el('input');
+            input.type = 'checkbox';
+            input.checked = keepFiles.has(site.file);
+            input.addEventListener('change', () => {
+                if (input.checked) keepFiles.add(site.file); else keepFiles.delete(site.file);
+                updateCount();
+                // An earlier check no longer matches the choice.
+                if (!$('result-panel').hidden) {
+                    $('result-panel').hidden = true;
+                    toast('Check the new server again to see the new plan.', 'info');
+                }
+            });
+            label.appendChild(input);
+            const text = el('span', 'migr-site');
+            const names = site.names || [];
+            text.appendChild(el('strong', '', names[0] || site.file));
+            if (names.length > 1) text.appendChild(el('span', 'muted', ' +' + (names.length - 1)));
+            const meta = [site.file.replace(/^\/etc\/nginx\//, '')];
+            if ((site.upstreams || []).length) meta.push('→ ' + site.upstreams.join(', '));
+            text.appendChild(el('small', 'mono muted', meta.join(' ')));
+            text.title = names.join(', ');
+            label.appendChild(text);
+            item.appendChild(label);
+            list.appendChild(item);
+        });
+        wrap.appendChild(list);
+        updateCount();
+        box.appendChild(wrap);
     }
 
     async function loadInventory(fresh) {
@@ -213,7 +265,9 @@
                 user: connectForm.querySelector('[name="user"]').value.trim() || 'root',
             };
             try {
-                const result = await postAction(Object.assign({ action: 'preflight' }, lastTarget));
+                const keep = Array.from(keepFiles).sort();
+                const result = await postAction(Object.assign({ action: 'preflight', keep }, lastTarget));
+                lastKeep = keep;
                 renderPreflight(result.preflight);
             } catch (error) {
                 toast(error.message, 'error');
@@ -233,12 +287,13 @@
             const newIP = startForm.querySelector('[name="new_ip"]').value.trim();
             const switchDNS = startForm.querySelector('[name="switch_dns"]').checked;
             const question = 'Move this server to ' + lastTarget.host + ' (' + newIP + ')?' +
-                (switchDNS ? ' Route 53 records switch automatically once every site answers there.' : ' DNS stays unchanged.');
+                (switchDNS ? ' Route 53 records switch automatically once every site answers there.' : ' DNS stays unchanged.') +
+                (lastKeep.length ? ' ' + lastKeep.length + ' sites stay on this server.' : '');
             if (!window.confirm(question)) return;
             const submit = $('start-button');
             submit.disabled = true;
             try {
-                const result = await postAction(Object.assign({ action: 'start', new_ip: newIP, switch_dns: switchDNS, confirm: true }, lastTarget));
+                const result = await postAction(Object.assign({ action: 'start', new_ip: newIP, switch_dns: switchDNS, keep: lastKeep, confirm: true }, lastTarget));
                 toast(result.message);
                 if (result.job) followJob(result.job.id, result.job.title);
             } catch (error) {

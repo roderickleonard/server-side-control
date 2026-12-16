@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"path"
 	"regexp"
 	"sort"
 	"strconv"
@@ -69,7 +70,12 @@ type MigrationSpec struct {
 	Target    MigrationTarget `json:"target"`
 	NewIP     string          `json:"new_ip"`
 	SwitchDNS bool            `json:"switch_dns"`
+	// Keep lists nginx site files that stay on this server: the new server
+	// gets their files but does not serve them, and their DNS is not changed.
+	Keep []string `json:"keep,omitempty"`
 }
+
+const migrationMaxKeep = 500
 
 func (s *MigrationSpec) Validate() error {
 	if err := s.Target.Normalize(); err != nil {
@@ -80,7 +86,45 @@ func (s *MigrationSpec) Validate() error {
 		return errors.New("enter the new server's public IPv4 address")
 	}
 	s.NewIP = ip.String()
+	keep, err := NormalizeMigrationKeep(s.Keep)
+	if err != nil {
+		return err
+	}
+	s.Keep = keep
 	return nil
+}
+
+// NormalizeMigrationKeep checks that every kept entry is an nginx site file
+// and returns them sorted without duplicates.
+func NormalizeMigrationKeep(keep []string) ([]string, error) {
+	if len(keep) > migrationMaxKeep {
+		return nil, fmt.Errorf("at most %d sites can stay on this server", migrationMaxKeep)
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, file := range keep {
+		file = strings.TrimSpace(file)
+		if !isMigrationSiteFile(file) {
+			return nil, fmt.Errorf("%q is not an nginx site file", file)
+		}
+		if !seen[file] {
+			seen[file] = true
+			out = append(out, file)
+		}
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+func isMigrationSiteFile(file string) bool {
+	if file == "" || strings.ContainsAny(file, " \t\n'\"$`\\") || path.Clean(file) != file {
+		return false
+	}
+	dir, name := path.Split(file)
+	if name == "" || strings.HasPrefix(name, ".") {
+		return false
+	}
+	return dir == "/etc/nginx/sites-enabled/" || dir == "/etc/nginx/conf.d/"
 }
 
 // MigrationKeyInfo is the panel's migration SSH key.
@@ -151,9 +195,11 @@ type SourceInventory struct {
 	Databases []MigrationDatabase `json:"databases"`
 	DBUsers   int                 `json:"db_users"`
 	Domains   []string            `json:"domains"`
-	SiteRoots []string            `json:"site_roots"`
-	Paths     []string            `json:"paths"`
-	Packages  []string            `json:"packages"`
+	// Sites are the nginx site files, so some can stay on this server.
+	Sites     []MigrationSite `json:"sites"`
+	SiteRoots []string        `json:"site_roots"`
+	Paths     []string        `json:"paths"`
+	Packages  []string        `json:"packages"`
 	// OtherPackages were installed by hand but are not moved.
 	OtherPackages []string         `json:"other_packages"`
 	Groups        []MigrationGroup `json:"groups"`
@@ -428,13 +474,18 @@ func PreflightReady(checks []PreflightCheck) bool {
 
 // PlanDNSCutover finds the Route 53 A records that point at this server and
 // the server names no record covers.
-func PlanDNSCutover(zones map[DNSHostedZone][]DNSRecord, sourceIPv4 []string, sourceIPv6 []string, newIP string, domains []string) ([]DNSPlanItem, []string) {
+// Names in kept stay on this server and are left alone.
+func PlanDNSCutover(zones map[DNSHostedZone][]DNSRecord, sourceIPv4 []string, sourceIPv6 []string, newIP string, domains []string, kept []string) ([]DNSPlanItem, []string) {
 	var plan []DNSPlanItem
 	var manual []string
 	covered := map[string]bool{}
 	served := map[string]bool{}
 	for _, domain := range domains {
 		served[strings.ToLower(strings.TrimSuffix(strings.TrimSpace(domain), "."))] = true
+	}
+	keptSet := map[string]bool{}
+	for _, name := range kept {
+		keptSet[strings.ToLower(strings.TrimSuffix(strings.TrimSpace(name), "."))] = true
 	}
 	mailHosts := map[string]bool{}
 	for _, records := range zones {
@@ -467,6 +518,10 @@ func PlanDNSCutover(zones map[DNSHostedZone][]DNSRecord, sourceIPv4 []string, so
 				}
 				if mailHosts[name] {
 					manual = append(manual, fmt.Sprintf("Not switched: %s receives mail (MX); mail is not moved, so it keeps pointing here", name))
+					continue
+				}
+				if !dnsServes(name, served) && dnsServes(name, keptSet) {
+					manual = append(manual, fmt.Sprintf("Not switched: %s stays on this server, as you chose", name))
 					continue
 				}
 				if !dnsServes(name, served) {
@@ -573,6 +628,196 @@ func ParseNginxRoots(config string) []string {
 	}
 	sort.Strings(roots)
 	return roots
+}
+
+// MigrationSite is one nginx site file and what it serves.
+type MigrationSite struct {
+	File      string   `json:"file"`
+	Names     []string `json:"names"`
+	Roots     []string `json:"roots,omitempty"`
+	Upstreams []string `json:"upstreams,omitempty"`
+	// Defines are the upstream blocks declared in the file.
+	Defines []string `json:"defines,omitempty"`
+}
+
+// ParseNginxSites splits `nginx -T` output into the site files under
+// sites-enabled and conf.d that serve at least one host name.
+func ParseNginxSites(config string) []MigrationSite {
+	const marker = "# configuration file "
+	var sites []MigrationSite
+	var file string
+	var body strings.Builder
+	flush := func() {
+		if !isMigrationSiteFile(file) {
+			return
+		}
+		section := body.String()
+		names := ParseNginxServerNames(section)
+		if len(names) == 0 {
+			return
+		}
+		sites = append(sites, MigrationSite{File: file, Names: names, Roots: ParseNginxRoots(section), Upstreams: parseNginxUpstreams(section), Defines: parseNginxUpstreamBlocks(section)})
+	}
+	for _, line := range strings.Split(config, "\n") {
+		if rest, ok := strings.CutPrefix(line, marker); ok && strings.HasSuffix(rest, ":") {
+			flush()
+			file = strings.TrimSuffix(rest, ":")
+			body.Reset()
+			continue
+		}
+		body.WriteString(line)
+		body.WriteByte('\n')
+	}
+	flush()
+	sort.Slice(sites, func(i, j int) bool { return sites[i].File < sites[j].File })
+	return sites
+}
+
+var nginxUpstreamBlockPattern = regexp.MustCompile(`(?:^|[\s;}])upstream\s+([A-Za-z0-9_.-]+)\s*\{`)
+
+func parseNginxUpstreamBlocks(section string) []string {
+	var out []string
+	for _, raw := range strings.Split(section, "\n") {
+		line := strings.TrimSpace(raw)
+		if strings.HasPrefix(line, "#") {
+			continue
+		}
+		for _, match := range nginxUpstreamBlockPattern.FindAllStringSubmatch(line, -1) {
+			if !containsString(out, match[1]) {
+				out = append(out, match[1])
+			}
+		}
+	}
+	return out
+}
+
+var nginxProxyPassPattern = regexp.MustCompile(`(?:^|[\s{;])proxy_pass\s+([^;\s]+)\s*;`)
+
+func parseNginxUpstreams(section string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, raw := range strings.Split(section, "\n") {
+		line := strings.TrimSpace(raw)
+		if strings.HasPrefix(line, "#") {
+			continue
+		}
+		for _, match := range nginxProxyPassPattern.FindAllStringSubmatch(line, -1) {
+			target := match[1]
+			if _, rest, ok := strings.Cut(target, "://"); ok {
+				target = rest
+			}
+			target, _, _ = strings.Cut(target, "/")
+			if target == "" || strings.Contains(target, "$") || seen[target] {
+				continue
+			}
+			seen[target] = true
+			out = append(out, target)
+		}
+	}
+	return out
+}
+
+// ApplyMigrationKeep leaves the kept site files out of what the migration
+// checks, switches and copies, and returns the host names that stay here.
+// A name another moved site also serves is still moved.
+func ApplyMigrationKeep(inv SourceInventory, keep []string) (SourceInventory, []string, error) {
+	if len(keep) == 0 {
+		return inv, nil, nil
+	}
+	keepSet := map[string]bool{}
+	for _, file := range keep {
+		keepSet[file] = true
+	}
+	known := map[string]bool{}
+	moved := map[string]bool{}
+	var keptRoots, movedRoots []string
+	for _, site := range inv.Sites {
+		known[site.File] = true
+		if keepSet[site.File] {
+			keptRoots = append(keptRoots, site.Roots...)
+			continue
+		}
+		movedRoots = append(movedRoots, site.Roots...)
+		for _, name := range site.Names {
+			moved[name] = true
+		}
+	}
+	for _, file := range keep {
+		if !known[file] {
+			return inv, nil, fmt.Errorf("%s is no longer an nginx site on this server; check the new server again", file)
+		}
+	}
+	// The new server does not get a kept file, so a moved site must not
+	// depend on an upstream block declared there: nginx would refuse to start.
+	keptDefines := map[string]string{}
+	for _, site := range inv.Sites {
+		if keepSet[site.File] {
+			for _, name := range site.Defines {
+				keptDefines[name] = site.File
+			}
+		}
+	}
+	for _, site := range inv.Sites {
+		if keepSet[site.File] {
+			continue
+		}
+		for _, upstream := range site.Upstreams {
+			if file, ok := keptDefines[upstream]; ok {
+				return inv, nil, fmt.Errorf("%s uses the upstream %s declared in %s; keep both on this server or move both", site.File, upstream, file)
+			}
+		}
+	}
+	keptSet := map[string]bool{}
+	var kept []string
+	for _, site := range inv.Sites {
+		if !keepSet[site.File] {
+			continue
+		}
+		for _, name := range site.Names {
+			if !moved[name] && !keptSet[name] {
+				keptSet[name] = true
+				kept = append(kept, name)
+			}
+		}
+	}
+	sort.Strings(kept)
+
+	domains := make([]string, 0, len(inv.Domains))
+	for _, domain := range inv.Domains {
+		if !keptSet[domain] {
+			domains = append(domains, domain)
+		}
+	}
+	inv.Domains = domains
+
+	onlyKept := map[string]bool{}
+	for _, root := range MigrationCopyRoots(keptRoots) {
+		onlyKept[root] = true
+	}
+	for _, root := range MigrationCopyRoots(movedRoots) {
+		delete(onlyKept, root)
+	}
+	roots := make([]string, 0, len(inv.SiteRoots))
+	for _, root := range inv.SiteRoots {
+		if !onlyKept[root] {
+			roots = append(roots, root)
+		}
+	}
+	inv.SiteRoots = roots
+	return inv, kept, nil
+}
+
+// migrationKeepCheck tells what staying on this server means.
+func migrationKeepCheck(keep, kept []string) PreflightCheck {
+	files := fmt.Sprintf("%d site files stay", len(keep))
+	if len(keep) == 1 {
+		files = "1 site file stays"
+	}
+	detail := fmt.Sprintf("%s on this server, serving %s. Their files are copied, but the new server does not serve them, they are not checked there and their DNS is not changed.", files, strings.Join(kept, ", "))
+	if len(kept) == 0 {
+		detail = files + " on this server, but every name it serves also belongs to a site that moves, so those names move."
+	}
+	return PreflightCheck{ID: "keep", Label: "Staying here", Detail: detail, Status: "ok"}
 }
 
 // MigrationCopyRoots turns site roots into the folders to copy: roots under

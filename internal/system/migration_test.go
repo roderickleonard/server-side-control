@@ -130,7 +130,7 @@ func TestPlanDNSCutover(t *testing.T) {
 		private: {{Name: "db.internal.", Type: "A", TTL: 60, Values: []string{"57.128.72.13"}}},
 	}
 	plan, manual := PlanDNSCutover(zones, []string{"57.128.72.13"}, []string{"2001:db8::1"}, "51.75.10.20",
-		[]string{"example.com", "shop.example.com", "elsewhere.net"})
+		[]string{"example.com", "shop.example.com", "elsewhere.net"}, nil)
 	if len(plan) != 2 {
 		t.Fatalf("two public A records point here: %+v", plan)
 	}
@@ -239,7 +239,7 @@ func TestPlanDNSCutoverKeepsMailAndOtherHosts(t *testing.T) {
 		},
 	}
 	// mail.example.com is also a site (webmail), but it receives mail.
-	plan, manual := PlanDNSCutover(zones, []string{"57.128.72.13"}, nil, "51.75.10.20", []string{"example.com", "mail.example.com"})
+	plan, manual := PlanDNSCutover(zones, []string{"57.128.72.13"}, nil, "51.75.10.20", []string{"example.com", "mail.example.com"}, nil)
 	if len(plan) != 1 || dnsPlainName(plan[0].Name) != "example.com" {
 		t.Fatalf("only the site record moves: %+v", plan)
 	}
@@ -327,5 +327,160 @@ func TestParseLocalIPv4KeepsPrivateAddresses(t *testing.T) {
 	got := ParseLocalIPv4("1: lo    inet 127.0.0.1/8 scope host lo\n2: ens5    inet 172.31.5.9/20 scope global dynamic ens5\n3: eth1    inet 57.128.72.13/32 scope global eth1\n2: ens5    inet6 2001:db8::1/64 scope global\n")
 	if !reflect.DeepEqual(got, []string{"172.31.5.9", "57.128.72.13"}) {
 		t.Fatalf("local v4: %v", got)
+	}
+}
+
+const sampleNginxT = `nginx: the configuration file /etc/nginx/nginx.conf syntax is ok
+# configuration file /etc/nginx/nginx.conf:
+http {
+    include /etc/nginx/sites-enabled/*;
+}
+
+# configuration file /etc/nginx/sites-enabled/shop.conf:
+server {
+    server_name shop.example.com www.shop.example.com;
+    root /srv/shop/current/public;
+    location /api/ { proxy_pass http://127.0.0.1:3120/; }
+}
+
+# configuration file /etc/nginx/snippets/ssl.conf:
+ssl_protocols TLSv1.3;
+
+# configuration file /etc/nginx/sites-enabled/drive.conf:
+upstream drive_api { server 127.0.0.1:3160; }
+server {
+    server_name drive.example.com shared.example.com;
+    root /opt/drive/web/dist;
+    location / { proxy_pass http://drive_api; }
+    location /files/ { proxy_pass $files_backend; }
+}
+
+# configuration file /etc/nginx/conf.d/mail.conf:
+server {
+    server_name mail.example.com;
+    location / { proxy_pass http://127.0.0.1:3141; }
+}
+
+# configuration file /etc/nginx/conf.d/default.conf:
+server { server_name _; }
+`
+
+func TestParseNginxSites(t *testing.T) {
+	sites := ParseNginxSites(sampleNginxT)
+	want := []MigrationSite{
+		{File: "/etc/nginx/conf.d/mail.conf", Names: []string{"mail.example.com"}, Upstreams: []string{"127.0.0.1:3141"}},
+		{File: "/etc/nginx/sites-enabled/drive.conf", Names: []string{"drive.example.com", "shared.example.com"}, Roots: []string{"/opt/drive/web/dist"}, Upstreams: []string{"drive_api"}, Defines: []string{"drive_api"}},
+		{File: "/etc/nginx/sites-enabled/shop.conf", Names: []string{"shop.example.com", "www.shop.example.com"}, Roots: []string{"/srv/shop/current/public"}, Upstreams: []string{"127.0.0.1:3120"}},
+	}
+	if !reflect.DeepEqual(sites, want) {
+		t.Fatalf("sites:\n got %+v\nwant %+v", sites, want)
+	}
+	if got := ParseNginxSites(""); len(got) != 0 {
+		t.Fatalf("empty config has no sites: %+v", got)
+	}
+}
+
+func TestNormalizeMigrationKeep(t *testing.T) {
+	got, err := NormalizeMigrationKeep([]string{"/etc/nginx/sites-enabled/b.conf", " /etc/nginx/conf.d/a.conf", "/etc/nginx/sites-enabled/b.conf"})
+	if err != nil || !reflect.DeepEqual(got, []string{"/etc/nginx/conf.d/a.conf", "/etc/nginx/sites-enabled/b.conf"}) {
+		t.Fatalf("got %v, %v", got, err)
+	}
+	if got, err := NormalizeMigrationKeep(nil); err != nil || got != nil {
+		t.Fatalf("nothing kept: %v, %v", got, err)
+	}
+	for _, bad := range []string{
+		"/etc/nginx/sites-enabled/../../passwd",
+		"/etc/passwd",
+		"/etc/nginx/sites-enabled/",
+		"/etc/nginx/sites-enabled/a b.conf",
+		"/etc/nginx/sites-enabled/a';reboot;'.conf",
+		"/etc/nginx/sites-enabled/.hidden",
+		"etc/nginx/sites-enabled/a.conf",
+	} {
+		if _, err := NormalizeMigrationKeep([]string{bad}); err == nil {
+			t.Fatalf("%q must be refused", bad)
+		}
+	}
+	spec := MigrationSpec{Target: MigrationTarget{Host: "203.0.113.10"}, NewIP: "203.0.113.10", Keep: []string{"/root/.ssh/authorized_keys"}}
+	if err := spec.Validate(); err == nil {
+		t.Fatal("a spec with a bad kept file must be refused")
+	}
+}
+
+func TestApplyMigrationKeep(t *testing.T) {
+	sites := ParseNginxSites(sampleNginxT)
+	// shared.example.com is served by drive.conf and by shop's second file.
+	sites = append(sites, MigrationSite{File: "/etc/nginx/sites-enabled/shop-extra.conf", Names: []string{"shared.example.com"}})
+	inv := SourceInventory{
+		Domains:   []string{"drive.example.com", "mail.example.com", "shared.example.com", "shop.example.com", "www.shop.example.com"},
+		Sites:     sites,
+		SiteRoots: MigrationCopyRoots([]string{"/opt/drive/web/dist", "/srv/shop/current/public"}),
+	}
+	out, kept, err := ApplyMigrationKeep(inv, []string{"/etc/nginx/sites-enabled/drive.conf", "/etc/nginx/conf.d/mail.conf"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(kept, []string{"drive.example.com", "mail.example.com"}) {
+		t.Fatalf("kept names: %v", kept)
+	}
+	if !reflect.DeepEqual(out.Domains, []string{"shared.example.com", "shop.example.com", "www.shop.example.com"}) {
+		t.Fatalf("moved names: %v", out.Domains)
+	}
+	if !reflect.DeepEqual(out.SiteRoots, []string{"/srv/shop"}) {
+		t.Fatalf("a root only a kept site uses is not copied: %v", out.SiteRoots)
+	}
+	if !reflect.DeepEqual(inv.Domains, []string{"drive.example.com", "mail.example.com", "shared.example.com", "shop.example.com", "www.shop.example.com"}) {
+		t.Fatal("the input inventory must not change")
+	}
+
+	same, kept, err := ApplyMigrationKeep(inv, nil)
+	if err != nil || kept != nil || !reflect.DeepEqual(same.Domains, inv.Domains) {
+		t.Fatalf("nothing kept changes nothing: %v %v", kept, err)
+	}
+	if _, _, err := ApplyMigrationKeep(inv, []string{"/etc/nginx/sites-enabled/gone.conf"}); err == nil {
+		t.Fatal("a kept file that no longer exists must be refused")
+	}
+
+	// A moved site that proxies to an upstream declared in a kept file
+	// would break nginx on the new server.
+	withUser := inv
+	withUser.Sites = append(append([]MigrationSite(nil), inv.Sites...), MigrationSite{File: "/etc/nginx/sites-enabled/drive-admin.conf", Names: []string{"admin.example.com"}, Upstreams: []string{"drive_api"}})
+	if _, _, err := ApplyMigrationKeep(withUser, []string{"/etc/nginx/sites-enabled/drive.conf"}); err == nil || !strings.Contains(err.Error(), "drive_api") {
+		t.Fatalf("a shared upstream must be caught: %v", err)
+	}
+	if _, _, err := ApplyMigrationKeep(withUser, []string{"/etc/nginx/sites-enabled/drive.conf", "/etc/nginx/sites-enabled/drive-admin.conf"}); err != nil {
+		t.Fatalf("keeping both is fine: %v", err)
+	}
+}
+
+func TestPlanDNSCutoverLeavesKeptSites(t *testing.T) {
+	zone := DNSHostedZone{ID: "Z1", Name: "example.com."}
+	zones := map[DNSHostedZone][]DNSRecord{
+		zone: {
+			{Name: "shop.example.com.", Type: "A", TTL: 300, Values: []string{"57.128.72.13"}},
+			{Name: "drive.example.com.", Type: "A", TTL: 300, Values: []string{"57.128.72.13"}},
+			{Name: "other.example.com.", Type: "A", TTL: 300, Values: []string{"57.128.72.13"}},
+		},
+	}
+	plan, manual := PlanDNSCutover(zones, []string{"57.128.72.13"}, nil, "51.75.10.20", []string{"shop.example.com"}, []string{"drive.example.com"})
+	if len(plan) != 1 || dnsPlainName(plan[0].Name) != "shop.example.com" {
+		t.Fatalf("only the moved site switches: %+v", plan)
+	}
+	joined := strings.Join(manual, "\n")
+	if !strings.Contains(joined, "drive.example.com stays on this server") || !strings.Contains(joined, "other.example.com points here but no site") {
+		t.Fatalf("notes: %v", manual)
+	}
+	if strings.Contains(joined, "drive.example.com → point") {
+		t.Fatalf("a kept site gets no manual DNS step: %v", manual)
+	}
+}
+
+func TestMigrationKeepCheck(t *testing.T) {
+	check := migrationKeepCheck([]string{"/etc/nginx/sites-enabled/a", "/etc/nginx/sites-enabled/b"}, []string{"a.test", "b.test", "www.b.test"})
+	if check.Status != "ok" || !strings.HasPrefix(check.Detail, "2 site files stay on this server, serving a.test, b.test, www.b.test.") {
+		t.Fatalf("check: %+v", check)
+	}
+	if check := migrationKeepCheck([]string{"/etc/nginx/sites-enabled/a"}, nil); !strings.HasPrefix(check.Detail, "1 site file stays on this server, but every name") {
+		t.Fatalf("shared names: %+v", check)
 	}
 }
