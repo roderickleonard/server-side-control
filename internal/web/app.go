@@ -561,6 +561,11 @@ func (a *App) nav() []NavItem {
 }
 
 func (a *App) render(ctx context.Context, w http.ResponseWriter, currentPath string, page string, data TemplateData) {
+	a.renderStatus(ctx, w, currentPath, page, data, http.StatusOK)
+}
+
+// renderStatus renders a page like render, answering with the given status.
+func (a *App) renderStatus(ctx context.Context, w http.ResponseWriter, currentPath string, page string, data TemplateData, status int) {
 	if currentPath != "/login" {
 		if _, ok := auth.IdentityFromContext(ctx); !ok {
 			w.Header().Set("Location", "/login")
@@ -587,6 +592,9 @@ func (a *App) render(ctx context.Context, w http.ResponseWriter, currentPath str
 		data.AuthProvider = identity.AuthProvider
 	}
 
+	if status != http.StatusOK {
+		w.WriteHeader(status)
+	}
 	if err := tmpl.ExecuteTemplate(w, "layout", data); err != nil {
 		a.logger.Error("render template", "page", page, "error", err)
 		http.Error(w, "render error", http.StatusInternalServerError)

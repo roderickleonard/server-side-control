@@ -1,8 +1,13 @@
 package web
 
 import (
+	"errors"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/kaganyegin/server-side-control/internal/auth"
 )
 
 // ---------------------------------------------------------------------------
@@ -952,5 +957,24 @@ func TestBuildWebhookBranch(t *testing.T) {
 				t.Errorf("buildWebhookBranch(%q) = %q; want %q", tc.payload, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestLoginFailureMessage(t *testing.T) {
+	cases := []struct {
+		name    string
+		err     error
+		message string
+		counts  bool
+	}{
+		{"wrong password", auth.ErrInvalidCredentials, "Invalid username or password.", true},
+		{"no PAM", auth.ErrUnsupported, "PAM authentication is not available", true},
+		{"database down", fmt.Errorf("load admin password: %w", errors.New("invalid connection")), "temporarily unavailable", false},
+	}
+	for _, c := range cases {
+		message, counts := loginFailureMessage(c.err)
+		if !strings.Contains(message, c.message) || counts != c.counts {
+			t.Errorf("%s: got (%q, %v), want (%q…, %v)", c.name, message, counts, c.message, c.counts)
+		}
 	}
 }

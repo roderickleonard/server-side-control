@@ -1,0 +1,13 @@
+{{define "content"}}
+<section class="panel list-panel">
+    <div class="empty-state not-found">
+        <i class="bi bi-signpost-split"></i>
+        <h2>Page not found</h2>
+        <p>There is no panel page at <code>{{.ResultPath}}</code>. It may have moved, or the link is mistyped.</p>
+        <div class="not-found-actions">
+            <a class="btn-cta is-primary" href="/"><i class="bi bi-speedometer2"></i> Dashboard</a>
+            <a class="btn-cta" href="/sites"><i class="bi bi-globe2"></i> Sites</a>
+        </div>
+    </div>
+</section>
+{{end}}

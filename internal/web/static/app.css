@@ -349,6 +349,8 @@ li + li {
 
 .psk-main {
     flex: 1;
+    /* Without this the column grows to its widest content and the page scrolls sideways on phones. */
+    min-width: 0;
     margin-left: var(--sb-width);
     display: flex;
     flex-direction: column;
@@ -1231,7 +1233,10 @@ li + li {
     box-shadow: -18px 0 42px rgba(2, 6, 23, 0.34);
     border-left: 1px solid rgba(148, 163, 184, 0.18);
     transform: translateX(100%);
-    transition: transform 220ms ease;
+    /* Closed: hidden once it has slid out, so its shadow does not show at the
+       right edge and its buttons are out of the tab order. */
+    visibility: hidden;
+    transition: transform 220ms ease, visibility 0s linear 220ms;
     z-index: 350;
     display: flex;
     flex-direction: column;
@@ -1239,6 +1244,8 @@ li + li {
 
 .terminal-drawer.is-open {
     transform: translateX(0);
+    visibility: visible;
+    transition: transform 220ms ease;
 }
 
 .terminal-drawer-header {
@@ -2281,11 +2288,34 @@ body.login-page {
     color: var(--muted);
 }
 
-.empty-state i {
+/* Only the large icon above the message; icons inside buttons keep their size. */
+.empty-state > i {
     font-size: 36px;
     opacity: 0.3;
     display: block;
     margin-bottom: 12px;
+}
+
+.empty-state > .btn-cta {
+    margin-top: 14px;
+}
+
+.not-found h2 {
+    font-size: 18px;
+    color: var(--ink);
+    margin: 0 0 6px;
+}
+
+.not-found code {
+    word-break: break-all;
+}
+
+.not-found-actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 8px;
+    margin-top: 16px;
 }
 
 .empty-state p {
@@ -3486,13 +3516,13 @@ button.btn-cta, a.btn-cta,
 }
 button.btn-cta:hover, a.btn-cta:hover,
 .stack-form button.btn-cta:hover { background: var(--surface-alt); color: var(--ink); border-color: #c3cad6; box-shadow: var(--shadow-xs); transform: none; }
-button.btn-cta.is-primary, .stack-form button.btn-cta.is-primary {
+button.btn-cta.is-primary, a.btn-cta.is-primary, .stack-form button.btn-cta.is-primary {
     background: var(--accent);
     border-color: var(--accent);
     color: #fff;
     box-shadow: 0 1px 3px rgba(17, 72, 162, .35);
 }
-button.btn-cta.is-primary:hover, .stack-form button.btn-cta.is-primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); color: #fff; }
+button.btn-cta.is-primary:hover, a.btn-cta.is-primary:hover, .stack-form button.btn-cta.is-primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); color: #fff; }
 button.btn-cta.is-danger, .stack-form button.btn-cta.is-danger { background: var(--danger); border-color: var(--danger); color: #fff; }
 button.btn-cta.is-danger:hover, .stack-form button.btn-cta.is-danger:hover { background: #b91c1c; border-color: #b91c1c; color: #fff; }
 button.btn-cta:disabled { opacity: .6; cursor: progress; }

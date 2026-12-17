@@ -61,6 +61,20 @@ func (a *App) renderLogin(w http.ResponseWriter, r *http.Request, data TemplateD
 	a.render(r.Context(), w, "/login", "login.html", data)
 }
 
+// loginFailureMessage turns an authentication error into the sign-in page's
+// message. Only a wrong password or an unusable login method counts as an
+// attempt: a database or PAM outage must not lock people out of the panel.
+func loginFailureMessage(err error) (message string, countsAsAttempt bool) {
+	switch {
+	case errors.Is(err, auth.ErrInvalidCredentials):
+		return "Invalid username or password.", true
+	case errors.Is(err, auth.ErrUnsupported):
+		return "PAM authentication is not available on this host. Use the admin account.", true
+	default:
+		return "Sign-in is temporarily unavailable. Try again in a moment.", false
+	}
+}
+
 func (a *App) handleLogin(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet {
 		if _, err := a.currentSession(r); err == nil {
@@ -122,15 +136,16 @@ func (a *App) handleLogin(w http.ResponseWriter, r *http.Request) {
 
 	identity, err := a.auth.Authenticate(r.Context(), username, password)
 	if err != nil {
-		a.recordAudit(r.Context(), "auth.login", username, "failure", map[string]any{"provider": "login-form", "method": method})
-		a.loginRateLimiter.RecordFailure(clientIP, username)
-		retry.RequestError = "Invalid username or password."
-		if errors.Is(err, auth.ErrUnsupported) {
-			retry.RequestError = "PAM authentication is not available on this host. Use the admin account."
-		} else if !errors.Is(err, auth.ErrInvalidCredentials) {
+		message, countsAsAttempt := loginFailureMessage(err)
+		details := map[string]any{"provider": "login-form", "method": method}
+		if countsAsAttempt {
+			a.loginRateLimiter.RecordFailure(clientIP, username)
+		} else {
 			a.logger.Error("login backend error", "error", err)
-			retry.RequestError = "Sign-in is temporarily unavailable. Try again in a moment."
+			details["reason"] = "backend unavailable"
 		}
+		a.recordAudit(r.Context(), "auth.login", username, "failure", details)
+		retry.RequestError = message
 		a.renderLogin(w, r, retry)
 		return
 	}
@@ -261,9 +276,23 @@ func (a *App) handleLogout(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/login", http.StatusSeeOther)
 }
 
+// handleNotFound shows unknown panel addresses inside the panel layout, with
+// a way back, instead of the bare text reply.
+func (a *App) handleNotFound(w http.ResponseWriter, r *http.Request) {
+	if _, ok := auth.IdentityFromContext(r.Context()); !ok || (r.Method != http.MethodGet && r.Method != http.MethodHead) {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	a.renderStatus(r.Context(), w, r.URL.Path, "not_found.html", TemplateData{
+		Title:      "Page not found",
+		ResultPath: r.URL.Path,
+	}, http.StatusNotFound)
+}
+
 func (a *App) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path != "/" {
-		http.NotFound(w, r)
+		a.handleNotFound(w, r)
 		return
 	}
 	snapshot := a.metrics.Snapshot()

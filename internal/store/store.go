@@ -9,8 +9,9 @@ import (
 	"io/fs"
 	"sort"
 	"strings"
+	"time"
 
-	_ "github.com/go-sql-driver/mysql"
+	"github.com/go-sql-driver/mysql"
 )
 
 //go:embed migrations/*.sql
@@ -27,13 +28,47 @@ func (s *Store) DB() *sql.DB {
 	return s.db
 }
 
+// Pooled connections are replaced well before MySQL's own idle timeouts and
+// after any restart has had time to settle, as the driver recommends.
+const (
+	connMaxLifetime = 3 * time.Minute
+	connMaxIdleTime = time.Minute
+)
+
+// panelMySQLConfig parses the panel DSN and pins the session to UTC unless
+// the DSN chooses a time zone itself. Times written by Go are already UTC, but
+// columns that default to CURRENT_TIMESTAMP take the session's zone, so on a
+// MySQL server set to local time the two would disagree by the UTC offset.
+func panelMySQLConfig(dsn string) (*mysql.Config, error) {
+	cfg, err := mysql.ParseDSN(dsn)
+	if err != nil {
+		return nil, fmt.Errorf("parse mysql dsn: %w", err)
+	}
+	cfg.Loc = time.UTC
+	if cfg.Params == nil {
+		cfg.Params = map[string]string{}
+	}
+	if _, ok := cfg.Params["time_zone"]; !ok {
+		cfg.Params["time_zone"] = "'+00:00'"
+	}
+	return cfg, nil
+}
+
 func Open(dsn string) (*Store, error) {
-	db, err := sql.Open("mysql", dsn)
+	cfg, err := panelMySQLConfig(dsn)
+	if err != nil {
+		return nil, err
+	}
+	connector, err := mysql.NewConnector(cfg)
 	if err != nil {
 		return nil, fmt.Errorf("open mysql: %w", err)
 	}
+	db := sql.OpenDB(readRetryConnector{Connector: connector})
+	db.SetConnMaxLifetime(connMaxLifetime)
+	db.SetConnMaxIdleTime(connMaxIdleTime)
 
 	if err := db.Ping(); err != nil {
+		db.Close()
 		return nil, fmt.Errorf("ping mysql: %w", err)
 	}
 
